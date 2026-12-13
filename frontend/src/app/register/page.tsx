@@ -20,15 +20,23 @@ export default function RegisterPage() {
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
     setError("");
-    setLoading(true);
 
+    const normalizedEmail = email.trim().toLowerCase();
+    if (role === "seller" && !normalizedEmail.endsWith("@kampus.ac.id")) {
+      setError(
+        "Pendaftaran penjual khusus menggunakan email kampus (@kampus.ac.id). Gunakan email @kampus.ac.id atau daftar sebagai Pembeli."
+      );
+      return;
+    }
+
+    setLoading(true);
     try {
       const res = await fetch("/api/v1/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name,
-          email,
+          email: normalizedEmail,
           password,
           role,
           agree_privacy: agreePrivacy,
@@ -44,7 +52,7 @@ export default function RegisterPage() {
       setVerifyToken(data.verify_token || "");
       setStep("check-email");
     } catch {
-      setError("Gagal terhubung ke server. Pastikan backend Go sedang berjalan.");
+      setError("Gagal terhubung ke server. Pastikan layanan API aktif.");
     } finally {
       setLoading(false);
     }
@@ -91,7 +99,7 @@ export default function RegisterPage() {
               type="button"
               disabled={verifying}
               onClick={handleVerifyNow}
-              className="w-full bg-[#0B2447] hover:bg-[#13315C] disabled:opacity-50 text-white font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
+              className="w-full bg-[#0B2447] hover:bg-[#13315C] disabled:opacity-50 text-amber-300 font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
             >
               {verifying
                 ? "Memverifikasi..."
@@ -117,13 +125,16 @@ export default function RegisterPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
+      <div className="w-full max-w-md bg-white border border-slate-200 border-t-4 border-t-[#0B2447] rounded-2xl p-6 shadow-sm space-y-4">
         <div>
           <Link
             href="/"
-            className="inline-block font-extrabold text-[#0B2447] text-lg tracking-tight"
+            className="inline-flex items-center gap-1.5 font-extrabold text-[#0B2447] text-lg tracking-tight"
           >
-            Beli-O
+            <span>Beli-O</span>
+            <span className="text-[10px] bg-amber-100 text-[#0B2447] px-1.5 py-0.5 rounded font-bold">
+              FT UKWMS
+            </span>
           </Link>
           <h1 className="text-2xl font-bold text-slate-900 mt-1">
             Buat akun Beli-O
@@ -144,6 +155,42 @@ export default function RegisterPage() {
 
         <form onSubmit={handleRegister} className="space-y-3.5">
           <div>
+            <span className="block text-xs font-semibold text-slate-700 mb-1.5">
+              Daftar sebagai
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setRole("buyer");
+                  setError("");
+                }}
+                className={`py-2 px-3 rounded-lg border text-sm font-semibold transition cursor-pointer ${
+                  role === "buyer"
+                    ? "border-[#0B2447] bg-[#0B2447] text-amber-300"
+                    : "border-slate-300 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                Pembeli
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRole("seller");
+                  setError("");
+                }}
+                className={`py-2 px-3 rounded-lg border text-sm font-semibold transition cursor-pointer ${
+                  role === "seller"
+                    ? "border-[#0B2447] bg-[#0B2447] text-amber-300"
+                    : "border-slate-300 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                Penjual
+              </button>
+            </div>
+          </div>
+
+          <div>
             <label
               htmlFor="name"
               className="block text-xs font-semibold text-slate-700 mb-1"
@@ -163,25 +210,49 @@ export default function RegisterPage() {
           </div>
 
           <div>
-            <label
-              htmlFor="reg-email"
-              className="block text-xs font-semibold text-slate-700 mb-1"
-            >
-              Email
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label
+                htmlFor="reg-email"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Email
+              </label>
+              <span
+                className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                  role === "seller"
+                    ? "bg-amber-100 text-[#0B2447]"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {role === "seller"
+                  ? "Wajib @kampus.ac.id"
+                  : "@kampus.ac.id / Gmail / Umum"}
+              </span>
+            </div>
             <input
               id="reg-email"
               type="email"
               required
-              placeholder="nama@kampus.ac.id"
+              placeholder={
+                role === "seller"
+                  ? "nama@kampus.ac.id"
+                  : "nama@kampus.ac.id atau nama@gmail.com"
+              }
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B2447]"
             />
-            <p className="text-xs text-slate-500 mt-1">
-              Pakai email kampus (@kampus.ac.id) agar otomatis bergabung ke
-              Komunitas saya.
-            </p>
+            {role === "seller" ? (
+              <p className="text-xs text-[#0B2447] font-medium mt-1">
+                Akun <strong>Penjual</strong> khusus menggunakan email domain{" "}
+                <strong>@kampus.ac.id</strong> untuk menjaga keamanan komunitas.
+              </p>
+            ) : (
+              <p className="text-xs text-slate-500 mt-1">
+                Pembeli boleh menggunakan <strong>@kampus.ac.id</strong> maupun
+                email umum seperti <strong>@gmail.com</strong>.
+              </p>
+            )}
           </div>
 
           <div>
@@ -203,36 +274,6 @@ export default function RegisterPage() {
             />
           </div>
 
-          <div>
-            <span className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Daftar sebagai
-            </span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setRole("buyer")}
-                className={`py-2 px-3 rounded-lg border text-sm font-semibold transition cursor-pointer ${
-                  role === "buyer"
-                    ? "border-teal-700 bg-blue-50/70 text-[#13315C]"
-                    : "border-slate-300 text-slate-600 hover:bg-slate-50"
-                }`}
-              >
-                Pembeli
-              </button>
-              <button
-                type="button"
-                onClick={() => setRole("seller")}
-                className={`py-2 px-3 rounded-lg border text-sm font-semibold transition cursor-pointer ${
-                  role === "seller"
-                    ? "border-teal-700 bg-blue-50/70 text-[#13315C]"
-                    : "border-slate-300 text-slate-600 hover:bg-slate-50"
-                }`}
-              >
-                Penjual
-              </button>
-            </div>
-          </div>
-
           <label className="flex items-start gap-2 text-xs text-slate-600 pt-1 cursor-pointer">
             <input
               type="checkbox"
@@ -250,7 +291,7 @@ export default function RegisterPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full bg-[#0B2447] hover:bg-[#13315C] disabled:opacity-50 text-white font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
+            className="w-full bg-[#0B2447] hover:bg-[#13315C] disabled:opacity-50 text-amber-300 font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
           >
             {loading ? "Mendaftarkan..." : "Buat akun"}
           </button>
