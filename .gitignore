@@ -1,0 +1,22 @@
+# Dependencies & Builds
+node_modules/
+frontend/.next/
+frontend/out/
+backend/belio-api.exe
+backend/belio-api
+
+# Environment Variables
+.env
+.env.local
+backend/.env
+frontend/.env.local
+
+# Playwright & Test Artifacts
+frontend/playwright-report/
+frontend/test-results/
+frontend/blob-report/
+
+# Uploaded User Files (keep demo sample)
+backend/uploads/ktp/*
+!backend/uploads/ktp/demo-ktp.svg
+backend/uploads/products/*
