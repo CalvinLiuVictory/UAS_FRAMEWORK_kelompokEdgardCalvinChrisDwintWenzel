@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { BrandLogo } from "@/components/BrandLogo";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -38,7 +39,7 @@ export default function LoginPage() {
       }
       router.refresh();
     } catch {
-      setError("Gagal terhubung ke server. Pastikan backend Go sedang berjalan.");
+      setError("Gagal terhubung ke server. Pastikan layanan API aktif.");
     } finally {
       setLoading(false);
     }
@@ -46,16 +47,11 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5">
+      <div className="w-full max-w-md bg-white border border-slate-200 border-t-4 border-t-[#0B2447] rounded-2xl p-6 shadow-sm space-y-5">
         <div>
-          <Link
-            href="/"
-            className="inline-block font-extrabold text-[#0B2447] text-lg tracking-tight"
-          >
-            Beli-O
-          </Link>
-          <h1 className="text-2xl font-bold text-slate-900 mt-1">
-            Masuk ke Beli-O
+          <BrandLogo size="md" />
+          <h1 className="text-2xl font-bold text-slate-900 mt-3">
+            Masuk ke Beli-o
           </h1>
           <p className="text-sm text-slate-500">
             Marketplace komunitas kampus yang aman dan transparan.
@@ -113,7 +109,7 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full bg-[#0B2447] hover:bg-[#13315C] disabled:opacity-50 text-white font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
+            className="w-full bg-[#0B2447] hover:bg-[#13315C] disabled:opacity-50 text-amber-300 font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
           >
             {loading ? "Memproses..." : "Masuk"}
           </button>

@@ -38,7 +38,7 @@ export default function HomePage() {
           <div className="grid md:grid-cols-2 gap-8 items-center relative z-10">
             <div className="space-y-4">
               <div className="inline-flex items-center gap-2 text-xs uppercase tracking-wider bg-white/10 border border-amber-400/40 backdrop-blur px-3.5 py-1.5 rounded-full font-bold text-amber-300">
-                <span>Fakultas Teknik · UKWMS Surabaya</span>
+                <span>Fakultas Teknik Â· UKWMS Surabaya</span>
               </div>
               <h1 className="text-3xl sm:text-4xl font-extrabold leading-tight tracking-tight">
                 Ekosistem Niaga Mahasiswa{" "}
@@ -66,7 +66,7 @@ export default function HomePage() {
             <div className="bg-[#081A33]/80 backdrop-blur-md border border-amber-400/30 rounded-2xl p-6 space-y-4 shadow-inner">
               <div className="flex items-center justify-between border-b border-white/10 pb-3">
                 <p className="font-bold text-amber-300 text-sm tracking-wide uppercase">
-                  Standar Tata Kelola Beli-O
+                  Standar Tata Kelola Beli-o
                 </p>
                 <span className="text-[11px] font-mono text-slate-300 bg-white/10 px-2 py-0.5 rounded">
                   FT-UKWMS
@@ -109,7 +109,7 @@ export default function HomePage() {
               Kategori Kebutuhan Mahasiswa
             </h2>
             <Link href="/catalog" className="text-xs font-bold text-[#13315C] hover:underline">
-              Semua kategori →
+              Semua kategori â†’
             </Link>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -135,7 +135,7 @@ export default function HomePage() {
               </p>
             </div>
             <Link href="/catalog" className="text-sm font-bold text-[#0B2447] hover:underline">
-              Lihat semua →
+              Lihat semua â†’
             </Link>
           </div>
 
@@ -235,9 +235,9 @@ export default function HomePage() {
       <footer className="bg-[#0B2447] text-slate-300 border-t-2 border-amber-400 mt-12">
         <div className="max-w-6xl mx-auto px-4 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2">
-            <span className="font-extrabold text-amber-300">Beli-O</span>
-            <span>·</span>
-            <span>Marketplace Komunitas Kampus — Fakultas Teknik UKWMS</span>
+            <span className="font-extrabold text-amber-300">Beli-o</span>
+            <span>Â·</span>
+            <span>Marketplace Komunitas Kampus â€” Fakultas Teknik UKWMS</span>
           </div>
           <span className="text-slate-400">
             Non Scholae Sed Vitae Discimus

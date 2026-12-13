@@ -50,19 +50,20 @@ export default function Navbar() {
 
   return (
     <header className="bg-white/95 backdrop-blur border-b border-slate-200 sticky top-0 z-30 shadow-xs">
-      {/* Top Institutional Accent Bar: Navy & Gold FT UKWMS */}
       <div className="h-1.5 w-full bg-gradient-to-r from-[#0B2447] via-amber-400 to-[#0B2447]" />
 
       <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
         <div className="flex items-center gap-4 sm:gap-6 overflow-x-auto">
           <Link href="/" className="flex items-center gap-2.5 shrink-0">
-            <div className="w-9 h-9 rounded-xl bg-[#0B2447] border-2 border-amber-400 text-amber-300 font-black text-sm flex items-center justify-center shadow-xs">
-              FT
-            </div>
+            <img
+              src="/logo-belio.jpeg"
+              alt="Logo Beli-o"
+              className="w-10 h-10 rounded-xl bg-white border border-slate-200 p-0.5 object-contain shadow-xs"
+            />
             <div className="leading-tight">
               <div className="flex items-center gap-1.5">
                 <span className="font-extrabold text-base text-[#0B2447] tracking-tight">
-                  Beli-O
+                  Beli-o
                 </span>
                 <span className="text-[10px] font-bold bg-amber-100 text-[#0B2447] px-1.5 py-0.5 rounded">
                   UKWMS

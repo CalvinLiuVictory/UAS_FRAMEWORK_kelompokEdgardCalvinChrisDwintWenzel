@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { BrandLogo } from "@/components/BrandLogo";
 
 export default function RegisterPage() {
   const [name, setName] = useState("");
@@ -88,6 +89,9 @@ export default function RegisterPage() {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 shadow-sm text-center space-y-4">
+          <div className="flex justify-center">
+            <BrandLogo size="md" />
+          </div>
           <h1 className="text-xl font-bold text-slate-900">Cek email Anda</h1>
           <p className="text-sm text-slate-600">
             Kami mengirim tautan verifikasi ke <strong>{email}</strong>. Klik
@@ -127,17 +131,9 @@ export default function RegisterPage() {
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white border border-slate-200 border-t-4 border-t-[#0B2447] rounded-2xl p-6 shadow-sm space-y-4">
         <div>
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 font-extrabold text-[#0B2447] text-lg tracking-tight"
-          >
-            <span>Beli-O</span>
-            <span className="text-[10px] bg-amber-100 text-[#0B2447] px-1.5 py-0.5 rounded font-bold">
-              FT UKWMS
-            </span>
-          </Link>
-          <h1 className="text-2xl font-bold text-slate-900 mt-1">
-            Buat akun Beli-O
+          <BrandLogo size="md" />
+          <h1 className="text-2xl font-bold text-slate-900 mt-3">
+            Buat akun Beli-o
           </h1>
           <p className="text-sm text-slate-500">
             Gabung ke marketplace komunitas kampus Anda.

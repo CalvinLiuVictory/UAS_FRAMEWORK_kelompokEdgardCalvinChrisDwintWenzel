@@ -77,7 +77,7 @@ export default function ProfilePrivacyPage() {
 
   async function handleDeleteAccount() {
     const confirmed = window.confirm(
-      "Yakin ingin menonaktifkan akun Beli-O Anda? Akun tidak dapat digunakan kembali dan riwayat ulasan Anda akan dianonimkan."
+      "Yakin ingin menonaktifkan akun Beli-o Anda? Akun tidak dapat digunakan kembali dan riwayat ulasan Anda akan dianonimkan."
     );
     if (!confirmed) return;
 
@@ -103,7 +103,7 @@ export default function ProfilePrivacyPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Profil & Kontrol Privasi</h1>
           <p className="text-sm text-slate-500">
-            Beli-O menerapkan prinsip Privacy-by-Default: pelacakan personalisasi nonaktif secara bawaan.
+            Beli-o menerapkan prinsip Privacy-by-Default: pelacakan personalisasi nonaktif secara bawaan.
           </p>
         </div>
 
