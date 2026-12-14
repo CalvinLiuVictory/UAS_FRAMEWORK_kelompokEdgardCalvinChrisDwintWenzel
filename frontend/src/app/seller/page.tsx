@@ -120,41 +120,16 @@ function normalizeSellerProducts(payload: unknown): SellerProduct[] {
 
 function normalizeOrderStatus(raw: string): IncomingOrder["status"] {
   const norm = raw.trim().toLowerCase();
-  if (
-    norm === "accepted" ||
-    norm === "diterima" ||
-    norm === "diproses" ||
-    norm === "dikonfirmasi" ||
-    norm === "diterima penjual" ||
-    norm === "sedang diproses" ||
-    norm === "confirmed" ||
-    norm === "processing"
-  ) {
+  if (norm === "diproses" || norm === "accepted" || norm === "confirmed" || norm === "processing") {
     return "ACCEPTED";
   }
-  if (
-    norm === "ready" ||
-    norm === "siap" ||
-    norm === "siap diambil" ||
-    norm === "siap diambil / diantar" ||
-    norm === "siap diserahkan" ||
-    norm === "dikirim" ||
-    norm === "ready_for_pickup" ||
-    norm === "shipped"
-  ) {
+  if (norm === "siap" || norm === "ready" || norm === "ready_for_pickup" || norm === "shipped") {
     return "READY";
   }
-  if (
-    norm === "received" ||
-    norm === "selesai" ||
-    norm === "diterima pembeli" ||
-    norm === "terkirim" ||
-    norm === "completed" ||
-    norm === "delivered"
-  ) {
+  if (norm === "diterima" || norm === "received" || norm === "completed" || norm === "delivered") {
     return "RECEIVED";
   }
-  if (norm === "cancelled" || norm === "canceled" || norm === "dibatalkan") {
+  if (norm === "dibatalkan" || norm === "cancelled" || norm === "canceled") {
     return "CANCELLED";
   }
   return "PENDING";
@@ -185,7 +160,7 @@ function normalizeIncomingOrders(payload: unknown): IncomingOrder[] {
       return {
         title: String(line.title ?? line.product_title ?? line.name ?? "Produk"),
         quantity: Math.max(1, parseNumber(line.quantity ?? line.qty, 1)),
-        price: parseNumber(line.price_idr ?? line.priceIdr ?? line.price, 0),
+        price: parseNumber(line.unit_price_idr ?? line.price_idr ?? line.priceIdr ?? line.price, 0),
       };
     });
 
@@ -198,8 +173,8 @@ function normalizeIncomingOrders(payload: unknown): IncomingOrder[] {
     const deliveryInfo = String(
       o.delivery_address ??
         o.deliveryAddress ??
+        o.handover_label ??
         o.handover_point_label ??
-        o.handover_point_name ??
         hpObj?.label ??
         hpObj?.name ??
         ""
@@ -211,7 +186,7 @@ function normalizeIncomingOrders(payload: unknown): IncomingOrder[] {
         o.total_idr ?? o.totalIdr ?? o.total_amount ?? o.totalAmount ?? o.total,
         0
       ),
-      payment_method: String(o.payment_method ?? o.paymentMethod ?? "COD"),
+      payment_method: String(o.payment_method ?? o.paymentMethod ?? "cod"),
       payment_status: String(o.payment_status ?? o.paymentStatus ?? ""),
       delivery_method: deliveryMethod,
       delivery_info: deliveryInfo,
@@ -486,74 +461,30 @@ export default function SellerDashboardPage() {
 
   async function updateOrderStatus(
     orderId: string,
-    targetStatus: "ACCEPTED" | "READY" | "RECEIVED"
+    nextBackendStatus: "Diproses" | "Siap" | "Diterima" | "Dibatalkan"
   ) {
     setNotice("");
     setErrorMsg("");
     setUpdatingOrderId(orderId);
 
-    const statusCandidates: Record<"ACCEPTED" | "READY" | "RECEIVED", string[]> = {
-      ACCEPTED: [
-        "Diterima",
-        "Diproses",
-        "Dikonfirmasi",
-        "Diterima Penjual",
-        "Sedang Diproses",
-        "ACCEPTED",
-        "CONFIRMED",
-        "PROCESSING",
-      ],
-      READY: [
-        "Siap",
-        "Siap Diambil",
-        "Siap Diambil / Diantar",
-        "Siap Diserahkan",
-        "Dikirim",
-        "READY",
-        "READY_FOR_PICKUP",
-        "SHIPPED",
-      ],
-      RECEIVED: [
-        "Selesai",
-        "Diterima Pembeli",
-        "Terkirim",
-        "RECEIVED",
-        "COMPLETED",
-        "DELIVERED",
-      ],
-    };
-
-    const url = `/api/v1/seller/orders/${encodeURIComponent(orderId)}/status`;
-    const candidates = statusCandidates[targetStatus];
-
     try {
-      let lastRes: Response | null = null;
-      for (const candidateStatus of candidates) {
-        const res = await fetch(url, {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          credentials: "include",
-          body: JSON.stringify({ status: candidateStatus }),
-        });
-        lastRes = res;
+      const res = await fetch(`/api/v1/seller/orders/${encodeURIComponent(orderId)}/status`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        credentials: "include",
+        body: JSON.stringify({ status: nextBackendStatus }),
+      });
 
-        if (res.ok) {
-          setNotice(t("seller.orderStatusUpdated"));
-          await loadOrders();
-          return;
-        }
-
-        if (res.status !== 400 && res.status !== 422) {
-          break;
-        }
+      if (res.ok) {
+        setNotice(t("seller.orderStatusUpdated"));
+        await loadOrders();
+        return;
       }
 
-      if (lastRes) {
-        setErrorMsg(await readResponseError(lastRes, t("common.errorGeneric")));
-      }
+      setErrorMsg(await readResponseError(res, t("common.errorGeneric")));
     } catch {
       setErrorMsg(t("common.errorGeneric"));
     } finally {
@@ -1016,20 +947,30 @@ export default function SellerDashboardPage() {
                   {order.status !== "RECEIVED" && order.status !== "CANCELLED" && (
                     <div className="mt-4 flex flex-wrap gap-2">
                       {order.status === "PENDING" && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => updateOrderStatus(order.id, "ACCEPTED")}
-                          className="rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-[#0B2447] hover:bg-amber-300 disabled:opacity-50"
-                        >
-                          {t("seller.acceptOrder")}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => updateOrderStatus(order.id, "Diproses")}
+                            className="rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-[#0B2447] hover:bg-amber-300 disabled:opacity-50"
+                          >
+                            {t("seller.acceptOrder")}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => updateOrderStatus(order.id, "Dibatalkan")}
+                            className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/50"
+                          >
+                            {locale === "en" ? "Cancel" : "Batalkan"}
+                          </button>
+                        </>
                       )}
                       {order.status === "ACCEPTED" && (
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => updateOrderStatus(order.id, "READY")}
+                          onClick={() => updateOrderStatus(order.id, "Siap")}
                           className="rounded-lg bg-[#0B2447] px-3.5 py-1.5 text-xs font-bold text-amber-400 hover:bg-[#103160] disabled:opacity-50 dark:bg-amber-400 dark:text-[#0B2447]"
                         >
                           {t("seller.markReady")}
@@ -1039,7 +980,7 @@ export default function SellerDashboardPage() {
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => updateOrderStatus(order.id, "RECEIVED")}
+                          onClick={() => updateOrderStatus(order.id, "Diterima")}
                           className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
                         >
                           {t("seller.markReceived")}
