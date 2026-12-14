@@ -119,13 +119,20 @@ export const dictionaries: Record<Locale, Record<TranslationKey, string>> = {
     "cart.goShopping": "Mulai Belanja",
     "cart.remove": "Hapus",
     "cart.deliveryMethod": "Metode Serah Terima",
+    "cart.handoverPointLabel": "Pilih Titik Temu Kampus",
     "cart.methodHandover": "Titik Temu Kampus (Gratis Rp0)",
     "cart.methodAddress": "Antar ke Alamat (+Rp10.000)",
     "cart.addressPlaceholder": "Masukkan alamat lengkap pengantaran...",
     "cart.paymentMethod": "Metode Pembayaran (Simulasi)",
+    "cart.paymentProviderLabel": "Penyedia Pembayaran",
     "cart.paymentCod": "Tunai saat COD (Langsung Aktif)",
     "cart.paymentTransfer": "Transfer Bank Simulasi",
     "cart.paymentQris": "QRIS Simulasi",
+    "cart.qrisTitle": "Kode QR Pembayaran QRIS (Simulasi)",
+    "cart.qrisSubtitle": "Pindai kode QR di bawah menggunakan e-wallet atau mobile banking Anda.",
+    "cart.qrisMerchant": "Merchant: Beli-o FT UKWMS (NMID: ID1026000881234)",
+    "cart.qrisAmountLabel": "Nominal Pembayaran",
+    "cart.qrisScanNote": "Setelah membuat pesanan, klik Konfirmasi Pembayaran di halaman Pesanan.",
     "cart.subtotal": "Subtotal Barang",
     "cart.serviceFee": "Biaya Layanan Platform",
     "cart.deliveryFee": "Biaya Pengantaran",
@@ -319,13 +326,20 @@ export const dictionaries: Record<Locale, Record<TranslationKey, string>> = {
     "cart.goShopping": "Start Shopping",
     "cart.remove": "Remove",
     "cart.deliveryMethod": "Handover Method",
+    "cart.handoverPointLabel": "Select Campus Handover Point",
     "cart.methodHandover": "Campus Handover Point (Free Rp0)",
     "cart.methodAddress": "Address Delivery (+Rp10,000)",
     "cart.addressPlaceholder": "Enter complete delivery address...",
     "cart.paymentMethod": "Payment Method (Simulation)",
+    "cart.paymentProviderLabel": "Payment Provider",
     "cart.paymentCod": "Cash on Handover / COD (Active Immediately)",
     "cart.paymentTransfer": "Simulated Bank Transfer",
     "cart.paymentQris": "Simulated QRIS",
+    "cart.qrisTitle": "QRIS Payment QR Code (Simulation)",
+    "cart.qrisSubtitle": "Scan the QR code below using your e-wallet or mobile banking app.",
+    "cart.qrisMerchant": "Merchant: Beli-o FT UKWMS (NMID: ID1026000881234)",
+    "cart.qrisAmountLabel": "Payment Amount",
+    "cart.qrisScanNote": "After placing your order, click Confirm Payment on the Orders page.",
     "cart.subtotal": "Items Subtotal",
     "cart.serviceFee": "Platform Service Fee",
     "cart.deliveryFee": "Delivery Fee",
@@ -423,9 +437,10 @@ export function translate(
 }
 
 export function formatCurrencyIdr(amount: number, locale: Locale): string {
+  const safeAmount = typeof amount === "number" && Number.isFinite(amount) ? amount : 0;
   return new Intl.NumberFormat(locale === "id" ? "id-ID" : "en-ID", {
     style: "currency",
     currency: "IDR",
     maximumFractionDigits: 0,
-  }).format(amount);
+  }).format(safeAmount);
 }

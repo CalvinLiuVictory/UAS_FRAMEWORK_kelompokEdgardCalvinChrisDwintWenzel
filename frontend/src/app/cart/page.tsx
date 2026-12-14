@@ -320,6 +320,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useI18n } from "@/components/I18nProvider";
+import { QrisCodeCard } from "@/components/QrisCodeCard";
 import { formatCurrencyIdr } from "@/lib/i18n";
 
 interface CartItem {
@@ -330,17 +331,138 @@ interface CartItem {
   quantity: number;
 }
 
+interface HandoverPoint {
+  id: string;
+  name: string;
+}
+
 const SERVICE_FEE = 1250;
 const DELIVERY_FEE = 10000;
+
+function parseNumber(val: unknown, fallback = 0): number {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim() !== "") {
+    const parsed = Number(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function normalizeCartItems(payload: unknown): CartItem[] {
+  let list: unknown[] = [];
+
+  if (Array.isArray(payload)) {
+    list = payload;
+  } else if (payload && typeof payload === "object") {
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.items)) list = obj.items;
+    else if (Array.isArray(obj.cartItems)) list = obj.cartItems;
+    else if (Array.isArray(obj.data)) list = obj.data;
+    else if (obj.cart && typeof obj.cart === "object") {
+      const cartObj = obj.cart as Record<string, unknown>;
+      if (Array.isArray(cartObj.items)) list = cartObj.items;
+    } else if (obj.data && typeof obj.data === "object") {
+      const dataObj = obj.data as Record<string, unknown>;
+      if (Array.isArray(dataObj.items)) list = dataObj.items;
+    }
+  }
+
+  return list.map((raw) => {
+    const item = (raw ?? {}) as Record<string, unknown>;
+    const productObj =
+      item.product && typeof item.product === "object"
+        ? (item.product as Record<string, unknown>)
+        : undefined;
+
+    const quantity = Math.max(
+      1,
+      parseNumber(item.qty ?? item.quantity ?? item.Qty ?? item.Quantity, 1)
+    );
+
+    let price = parseNumber(
+      item.priceIdr ??
+        item.price_idr ??
+        item.unitPriceIdr ??
+        item.unit_price_idr ??
+        item.price ??
+        item.PriceIdr ??
+        item.Price ??
+        productObj?.priceIdr ??
+        productObj?.price_idr ??
+        productObj?.price,
+      0
+    );
+
+    if (price === 0) {
+      const lineTotal = parseNumber(
+        item.subtotalIdr ?? item.subtotal_idr ?? item.lineTotalIdr ?? item.subtotal,
+        0
+      );
+      if (lineTotal > 0) {
+        price = Math.round(lineTotal / quantity);
+      }
+    }
+
+    return {
+      id: String(item.id ?? item.ID ?? item.itemId ?? ""),
+      product_id: String(
+        item.productId ?? item.product_id ?? productObj?.id ?? ""
+      ),
+      title: String(
+        item.title ?? item.productTitle ?? productObj?.title ?? productObj?.name ?? "Produk"
+      ),
+      price,
+      quantity,
+    };
+  });
+}
+
+function normalizeHandoverPoints(payload: unknown): HandoverPoint[] {
+  let list: unknown[] = [];
+  if (Array.isArray(payload)) {
+    list = payload;
+  } else if (payload && typeof payload === "object") {
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.items)) list = obj.items;
+    else if (Array.isArray(obj.handoverPoints)) list = obj.handoverPoints;
+    else if (Array.isArray(obj.points)) list = obj.points;
+    else if (Array.isArray(obj.data)) list = obj.data;
+  }
+
+  return list
+    .map((raw) => {
+      const p = (raw ?? {}) as Record<string, unknown>;
+      const id = String(p.id ?? p.ID ?? "");
+      const name = String(p.name ?? p.label ?? p.title ?? id);
+      return { id, name };
+    })
+    .filter((p) => p.id !== "");
+}
+
+function extractApiError(data: unknown, fallback: string): string {
+  if (!data || typeof data !== "object") return fallback;
+  const obj = data as Record<string, unknown>;
+  if (typeof obj.message === "string" && obj.message) return obj.message;
+  if (typeof obj.detail === "string" && obj.detail) return obj.detail;
+  if (typeof obj.error === "string" && obj.error) return obj.error;
+  if (obj.error && typeof obj.error === "object") {
+    const errObj = obj.error as Record<string, unknown>;
+    if (typeof errObj.message === "string" && errObj.message) return errObj.message;
+  }
+  return fallback;
+}
 
 export default function CartPage() {
   const { t, locale } = useI18n();
   const router = useRouter();
   const [items, setItems] = useState<CartItem[]>([]);
+  const [handoverPoints, setHandoverPoints] = useState<HandoverPoint[]>([]);
+  const [selectedHandoverId, setSelectedHandoverId] = useState("");
   const [loading, setLoading] = useState(true);
   const [deliveryMethod, setDeliveryMethod] = useState<"handover" | "address">("handover");
   const [address, setAddress] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<"COD" | "TRANSFER_SIM" | "QRIS_SIM">("COD");
+  const [paymentProvider, setPaymentProvider] = useState("QRIS");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -349,14 +471,34 @@ export default function CartPage() {
     try {
       const res = await fetch("/api/v1/cart", { credentials: "include" });
       const data = res.ok ? await res.json() : [];
-      setItems(Array.isArray(data) ? data : data.items ?? []);
+      setItems(normalizeCartItems(data));
     } finally {
       setLoading(false);
     }
   }
 
+  async function loadHandoverPoints() {
+    for (const endpoint of ["/api/v1/handover-points", "/api/v1/orders/handover-points"]) {
+      try {
+        const res = await fetch(endpoint, { credentials: "include" });
+        if (res.ok) {
+          const data = await res.json();
+          const pts = normalizeHandoverPoints(data);
+          if (pts.length > 0) {
+            setHandoverPoints(pts);
+            setSelectedHandoverId((prev) => prev || pts[0].id);
+            return;
+          }
+        }
+      } catch {
+        // lanjut coba endpoint berikutnya
+      }
+    }
+  }
+
   useEffect(() => {
     loadCart();
+    loadHandoverPoints();
   }, []);
 
   async function updateQty(itemId: string, nextQty: number) {
@@ -367,7 +509,7 @@ export default function CartPage() {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ quantity: nextQty }),
+        body: JSON.stringify({ qty: nextQty, quantity: nextQty }),
       });
     }
     loadCart();
@@ -381,22 +523,51 @@ export default function CartPage() {
     setError("");
     setSubmitting(true);
     try {
+      const normalizedDelivery = deliveryMethod === "address" ? "ADDRESS" : "HANDOVER";
+      const provider =
+        paymentMethod === "COD"
+          ? ""
+          : paymentMethod === "QRIS_SIM"
+          ? paymentProvider || "QRIS"
+          : paymentProvider || "BCA";
+
+      const payload: Record<string, unknown> = {
+        deliveryMethod: normalizedDelivery,
+        delivery_method: normalizedDelivery,
+        paymentMethod,
+        payment_method: paymentMethod,
+      };
+
+      if (normalizedDelivery === "HANDOVER") {
+        if (selectedHandoverId) {
+          payload.handoverPointId = selectedHandoverId;
+          payload.handover_point_id = selectedHandoverId;
+        }
+      } else {
+        payload.deliveryAddress = address.trim();
+        payload.delivery_address = address.trim();
+      }
+
+      if (provider) {
+        payload.paymentProvider = provider;
+        payload.payment_provider = provider;
+      }
+
       const res = await fetch("/api/v1/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({
-          delivery_method: deliveryMethod,
-          delivery_address: deliveryMethod === "address" ? address : "",
-          payment_method: paymentMethod,
-        }),
+        body: JSON.stringify(payload),
       });
+
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        setError(data.error || t("common.errorGeneric"));
+        setError(extractApiError(data, t("common.errorGeneric")));
         return;
       }
       router.push("/orders");
+    } catch {
+      setError(t("common.errorGeneric"));
     } finally {
       setSubmitting(false);
     }
@@ -442,7 +613,9 @@ export default function CartPage() {
                   >
                     -
                   </button>
-                  <span className="w-6 text-center text-sm font-semibold">{item.quantity}</span>
+                  <span className="w-6 text-center text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {item.quantity}
+                  </span>
                   <button
                     type="button"
                     onClick={() => updateQty(item.id, item.quantity + 1)}
@@ -475,6 +648,26 @@ export default function CartPage() {
                 <option value="handover">{t("cart.methodHandover")}</option>
                 <option value="address">{t("cart.methodAddress")}</option>
               </select>
+
+              {deliveryMethod === "handover" && handoverPoints.length > 0 && (
+                <div className="mt-2">
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {t("cart.handoverPointLabel")}
+                  </label>
+                  <select
+                    value={selectedHandoverId}
+                    onChange={(e) => setSelectedHandoverId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    {handoverPoints.map((pt) => (
+                      <option key={pt.id} value={pt.id}>
+                        {pt.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {deliveryMethod === "address" && (
                 <input
                   type="text"
@@ -492,15 +685,56 @@ export default function CartPage() {
               </label>
               <select
                 value={paymentMethod}
-                onChange={(e) =>
-                  setPaymentMethod(e.target.value as "COD" | "TRANSFER_SIM" | "QRIS_SIM")
-                }
+                onChange={(e) => {
+                  const next = e.target.value as "COD" | "TRANSFER_SIM" | "QRIS_SIM";
+                  setPaymentMethod(next);
+                  setPaymentProvider(next === "QRIS_SIM" ? "QRIS" : next === "TRANSFER_SIM" ? "BCA" : "");
+                }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               >
                 <option value="COD">{t("cart.paymentCod")}</option>
                 <option value="TRANSFER_SIM">{t("cart.paymentTransfer")}</option>
                 <option value="QRIS_SIM">{t("cart.paymentQris")}</option>
               </select>
+
+              {paymentMethod === "TRANSFER_SIM" && (
+                <div className="mt-2">
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {t("cart.paymentProviderLabel")}
+                  </label>
+                  <select
+                    value={paymentProvider}
+                    onChange={(e) => setPaymentProvider(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <option value="BCA">BCA Virtual Account</option>
+                    <option value="BNI">BNI Virtual Account</option>
+                    <option value="MANDIRI">Mandiri Virtual Account</option>
+                  </select>
+                </div>
+              )}
+
+              {paymentMethod === "QRIS_SIM" && (
+                <div className="mt-3 space-y-2.5">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      {t("cart.paymentProviderLabel")}
+                    </label>
+                    <select
+                      value={paymentProvider}
+                      onChange={(e) => setPaymentProvider(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      <option value="QRIS">QRIS Universal</option>
+                      <option value="GOPAY">GoPay</option>
+                      <option value="OVO">OVO</option>
+                      <option value="DANA">DANA</option>
+                      <option value="SHOPEEPAY">ShopeePay</option>
+                    </select>
+                  </div>
+                  <QrisCodeCard totalAmount={total} />
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5 border-t border-slate-200 pt-3 text-xs dark:border-slate-800">
@@ -526,7 +760,7 @@ export default function CartPage() {
               </div>
             </div>
 
-            {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+            {error && <p className="text-xs font-medium text-red-600 dark:text-red-400">{error}</p>}
 
             <button
               type="button"

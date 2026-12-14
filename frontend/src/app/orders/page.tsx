@@ -342,11 +342,11 @@
 // }
 
 
-
 "use client";
 
 import { useEffect, useState } from "react";
 import { useI18n } from "@/components/I18nProvider";
+import { QrisCodeCard } from "@/components/QrisCodeCard";
 import { formatCurrencyIdr } from "@/lib/i18n";
 import { TranslationKey } from "@/lib/keys";
 
@@ -354,8 +354,35 @@ interface Order {
   id: string;
   total_amount: number;
   payment_method: "COD" | "TRANSFER_SIM" | "QRIS_SIM";
-  payment_status?: string;
+  payment_status: string;
   status: "PENDING" | "ACCEPTED" | "READY" | "RECEIVED" | "CANCELLED";
+}
+
+function normalizeOrders(payload: unknown): Order[] {
+  let list: unknown[] = [];
+  if (Array.isArray(payload)) list = payload;
+  else if (payload && typeof payload === "object") {
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.items)) list = obj.items;
+    else if (Array.isArray(obj.orders)) list = obj.orders;
+    else if (Array.isArray(obj.data)) list = obj.data;
+  }
+
+  return list.map((raw) => {
+    const o = (raw ?? {}) as Record<string, unknown>;
+    const rawTotal = Number(
+      o.totalIdr ?? o.total_idr ?? o.totalAmount ?? o.total_amount ?? o.total ?? 0
+    );
+    return {
+      id: String(o.id ?? o.ID ?? ""),
+      total_amount: Number.isFinite(rawTotal) ? rawTotal : 0,
+      payment_method: String(
+        o.paymentMethod ?? o.payment_method ?? "COD"
+      ) as Order["payment_method"],
+      payment_status: String(o.paymentStatus ?? o.payment_status ?? "UNPAID"),
+      status: String(o.status ?? "PENDING") as Order["status"],
+    };
+  });
 }
 
 export default function OrdersPage() {
@@ -369,7 +396,7 @@ export default function OrdersPage() {
     try {
       const res = await fetch("/api/v1/orders", { credentials: "include" });
       const data = res.ok ? await res.json() : [];
-      setOrders(Array.isArray(data) ? data : data.orders ?? []);
+      setOrders(normalizeOrders(data));
     } finally {
       setLoading(false);
     }
@@ -448,6 +475,15 @@ export default function OrdersPage() {
                     ? t("orders.awaitingPaymentNote")
                     : ""}
                 </p>
+
+                {needsPaymentConfirm && order.payment_method === "QRIS_SIM" && (
+                  <div className="mt-4 max-w-xs">
+                    <QrisCodeCard
+                      totalAmount={order.total_amount}
+                      referenceId={order.id}
+                    />
+                  </div>
+                )}
 
                 {needsPaymentConfirm && (
                   <button

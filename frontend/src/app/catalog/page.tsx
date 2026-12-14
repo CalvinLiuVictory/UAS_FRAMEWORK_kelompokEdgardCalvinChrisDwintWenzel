@@ -376,10 +376,62 @@ interface Product {
   title: string;
   price: number;
   stock: number;
-  image_url?: string;
-  seller_email?: string;
-  seller_verified?: boolean;
-  is_promoted?: boolean;
+  image_url: string;
+  seller_email: string;
+  seller_verified: boolean;
+  is_promoted: boolean;
+}
+
+function parseNumber(val: unknown, fallback = 0): number {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim() !== "") {
+    const parsed = Number(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function extractImageUrl(item: Record<string, unknown>): string {
+  const candidates: unknown[] = [
+    item.imageUrl,
+    item.image_url,
+    item.ImageURL,
+    item.image,
+    item.photoUrl,
+    item.photo_url,
+    item.pictureUrl,
+    item.picture_url,
+    item.thumbnailUrl,
+    item.thumbnail_url,
+    item.thumbnail,
+    item.coverUrl,
+    item.cover_url,
+  ];
+
+  if (Array.isArray(item.images) && item.images.length > 0) {
+    const first = item.images[0];
+    if (typeof first === "string") candidates.unshift(first);
+    else if (first && typeof first === "object") {
+      const firstObj = first as Record<string, unknown>;
+      candidates.unshift(firstObj.url, firstObj.imageUrl, firstObj.image_url);
+    }
+  }
+
+  for (const cand of candidates) {
+    if (typeof cand === "string" && cand.trim() !== "") {
+      const trimmed = cand.trim();
+      if (
+        trimmed.startsWith("http://") ||
+        trimmed.startsWith("https://") ||
+        trimmed.startsWith("data:") ||
+        trimmed.startsWith("/")
+      ) {
+        return trimmed;
+      }
+      return `/${trimmed}`;
+    }
+  }
+  return "";
 }
 
 function normalizeProducts(payload: unknown): Product[] {
@@ -389,15 +441,11 @@ function normalizeProducts(payload: unknown): Product[] {
     list = payload;
   } else if (payload && typeof payload === "object") {
     const obj = payload as Record<string, unknown>;
-    if (Array.isArray(obj.items)) {
-      list = obj.items;
-    } else if (Array.isArray(obj.products)) {
-      list = obj.products;
-    } else if (Array.isArray(obj.results)) {
-      list = obj.results;
-    } else if (Array.isArray(obj.data)) {
-      list = obj.data;
-    } else if (obj.data && typeof obj.data === "object") {
+    if (Array.isArray(obj.items)) list = obj.items;
+    else if (Array.isArray(obj.products)) list = obj.products;
+    else if (Array.isArray(obj.results)) list = obj.results;
+    else if (Array.isArray(obj.data)) list = obj.data;
+    else if (obj.data && typeof obj.data === "object") {
       const nested = obj.data as Record<string, unknown>;
       if (Array.isArray(nested.items)) list = nested.items;
       else if (Array.isArray(nested.products)) list = nested.products;
@@ -411,23 +459,72 @@ function normalizeProducts(payload: unknown): Product[] {
         ? (item.seller as Record<string, unknown>)
         : undefined;
 
+    const price = parseNumber(
+      item.priceIdr ??
+        item.price_idr ??
+        item.PriceIdr ??
+        item.price ??
+        item.Price ??
+        item.unitPriceIdr ??
+        item.unit_price_idr,
+      0
+    );
+
     return {
       id: String(item.id ?? item.ID ?? ""),
       title: String(item.title ?? item.name ?? item.Title ?? ""),
-      price: Number(item.price ?? item.Price ?? 0),
-      stock: Number(item.stock ?? item.Stock ?? 0),
-      image_url: String(item.image_url ?? item.imageUrl ?? item.ImageURL ?? ""),
+      price,
+      stock: parseNumber(item.stock ?? item.Stock ?? item.availableStock, 0),
+      image_url: extractImageUrl(item),
       seller_email: String(
-        item.seller_email ?? item.sellerEmail ?? sellerObj?.email ?? ""
+        item.sellerEmail ?? item.seller_email ?? sellerObj?.email ?? ""
       ),
       seller_verified: Boolean(
-        item.seller_verified ?? item.sellerVerified ?? item.verified ?? false
+        item.sellerVerified ?? item.seller_verified ?? item.verified ?? false
       ),
       is_promoted: Boolean(
-        item.is_promoted ?? item.isPromoted ?? item.promoted ?? false
+        item.isPromoted ?? item.is_promoted ?? item.promoted ?? false
       ),
     };
   });
+}
+
+function ProductImage({ src, alt }: { src: string; alt: string }) {
+  const [currentSrc, setCurrentSrc] = useState(src);
+  const [failed, setFailed] = useState(!src);
+
+  useEffect(() => {
+    setCurrentSrc(src);
+    setFailed(!src);
+  }, [src]);
+
+  if (failed || !currentSrc) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#0B2447]/10 to-amber-400/15 px-4 text-center dark:from-slate-800 dark:to-slate-900">
+        <span className="rounded-lg bg-[#0B2447] px-2.5 py-1 text-xs font-extrabold text-amber-400">
+          Beli-o
+        </span>
+        <span className="mt-1.5 line-clamp-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+          {alt}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={currentSrc}
+      alt={alt}
+      onError={() => {
+        if (currentSrc.startsWith("/uploads/")) {
+          setCurrentSrc(`/api/v1${currentSrc}`);
+        } else {
+          setFailed(true);
+        }
+      }}
+      className="h-full w-full object-cover"
+    />
+  );
 }
 
 export default function CatalogPage() {
@@ -452,9 +549,7 @@ export default function CatalogPage() {
 
     fetch(url, { credentials: "include" })
       .then(async (res) => {
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
       .then((data) => {
@@ -482,12 +577,18 @@ export default function CatalogPage() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
-      body: JSON.stringify({ product_id: productId, quantity: 1 }),
+      body: JSON.stringify({
+        productId,
+        product_id: productId,
+        qty: 1,
+        quantity: 1,
+      }),
     });
     if (res.ok) {
       setNotice(t("catalog.addedToCart"));
     } else {
-      setNotice(t("common.errorGeneric"));
+      const errData = await res.json().catch(() => ({}));
+      setNotice(errData.message || errData.error || t("common.errorGeneric"));
     }
   }
 
@@ -545,17 +646,7 @@ export default function CatalogPage() {
               className="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="relative h-44 bg-slate-100 dark:bg-slate-800">
-                {product.image_url ? (
-                  <img
-                    src={product.image_url}
-                    alt={product.title}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-full items-center justify-center text-xs text-slate-400">
-                    Beli-o
-                  </div>
-                )}
+                <ProductImage src={product.image_url} alt={product.title} />
                 {product.is_promoted && (
                   <span className="absolute left-3 top-3 rounded-md bg-amber-400 px-2 py-0.5 text-xs font-bold text-[#0B2447]">
                     {t("catalog.promotedBadge")}

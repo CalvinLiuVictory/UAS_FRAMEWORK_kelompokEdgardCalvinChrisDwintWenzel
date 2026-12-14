@@ -268,9 +268,18 @@ interface ProductDetail {
   description?: string;
   price: number;
   stock: number;
-  image_url?: string;
+  image_url: string;
   seller_email?: string;
   category_name?: string;
+}
+
+function parseNumber(val: unknown, fallback = 0): number {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim() !== "") {
+    const parsed = Number(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
 }
 
 function normalizeProductDetail(payload: unknown): ProductDetail | null {
@@ -294,18 +303,33 @@ function normalizeProductDetail(payload: unknown): ProductDetail | null {
       ? (raw.category as Record<string, unknown>)
       : undefined;
 
+  const rawImg = String(
+    raw.imageUrl ?? raw.image_url ?? raw.ImageURL ?? raw.image ?? raw.photoUrl ?? ""
+  ).trim();
+  const image_url =
+    !rawImg ||
+    rawImg.startsWith("http://") ||
+    rawImg.startsWith("https://") ||
+    rawImg.startsWith("data:") ||
+    rawImg.startsWith("/")
+      ? rawImg
+      : `/${rawImg}`;
+
   return {
     id: String(raw.id ?? raw.ID ?? ""),
     title: String(raw.title ?? raw.name ?? raw.Title ?? ""),
     description: String(raw.description ?? raw.Description ?? ""),
-    price: Number(raw.price ?? raw.Price ?? 0),
-    stock: Number(raw.stock ?? raw.Stock ?? 0),
-    image_url: String(raw.image_url ?? raw.imageUrl ?? raw.ImageURL ?? ""),
+    price: parseNumber(
+      raw.priceIdr ?? raw.price_idr ?? raw.PriceIdr ?? raw.price ?? raw.Price,
+      0
+    ),
+    stock: parseNumber(raw.stock ?? raw.Stock ?? raw.availableStock, 0),
+    image_url,
     seller_email: String(
-      raw.seller_email ?? raw.sellerEmail ?? sellerObj?.email ?? ""
+      raw.sellerEmail ?? raw.seller_email ?? sellerObj?.email ?? ""
     ),
     category_name: String(
-      raw.category_name ?? raw.categoryName ?? categoryObj?.name ?? ""
+      raw.categoryName ?? raw.category_name ?? categoryObj?.name ?? ""
     ),
   };
 }
@@ -314,6 +338,8 @@ export default function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { t, locale } = useI18n();
   const [product, setProduct] = useState<ProductDetail | null>(null);
+  const [imgSrc, setImgSrc] = useState("");
+  const [imgFailed, setImgFailed] = useState(false);
   const [quantity, setQuantity] = useState(1);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState("");
@@ -321,7 +347,12 @@ export default function ProductDetailPage() {
   useEffect(() => {
     fetch(`/api/v1/products/${id}`, { credentials: "include" })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => setProduct(normalizeProductDetail(data)))
+      .then((data) => {
+        const detail = normalizeProductDetail(data);
+        setProduct(detail);
+        setImgSrc(detail?.image_url ?? "");
+        setImgFailed(!detail?.image_url);
+      })
       .catch(() => setProduct(null))
       .finally(() => setLoading(false));
   }, [id]);
@@ -332,7 +363,12 @@ export default function ProductDetailPage() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
-      body: JSON.stringify({ product_id: product.id, quantity }),
+      body: JSON.stringify({
+        productId: product.id,
+        product_id: product.id,
+        qty: quantity,
+        quantity,
+      }),
     });
     setNotice(res.ok ? t("catalog.addedToCart") : t("common.errorGeneric"));
   }
@@ -370,15 +406,27 @@ export default function ProductDetailPage() {
 
       <div className="mt-6 grid grid-cols-1 gap-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 md:grid-cols-2">
         <div className="h-72 overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800">
-          {product.image_url ? (
+          {!imgFailed && imgSrc ? (
             <img
-              src={product.image_url}
+              src={imgSrc}
               alt={product.title}
+              onError={() => {
+                if (imgSrc.startsWith("/uploads/")) {
+                  setImgSrc(`/api/v1${imgSrc}`);
+                } else {
+                  setImgFailed(true);
+                }
+              }}
               className="h-full w-full object-cover"
             />
           ) : (
-            <div className="flex h-full items-center justify-center text-sm text-slate-400">
-              Beli-o
+            <div className="flex h-full flex-col items-center justify-center bg-gradient-to-br from-[#0B2447]/10 to-amber-400/15 p-4 text-center">
+              <span className="rounded-lg bg-[#0B2447] px-3 py-1 text-sm font-extrabold text-amber-400">
+                Beli-o
+              </span>
+              <span className="mt-2 text-xs text-slate-600 dark:text-slate-300">
+                {product.title}
+              </span>
             </div>
           )}
         </div>
