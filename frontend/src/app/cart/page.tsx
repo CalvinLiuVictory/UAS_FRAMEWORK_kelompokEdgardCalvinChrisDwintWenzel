@@ -312,43 +312,58 @@ export default function CartPage() {
         payload.payment_provider = provider;
       }
 
-      const res = await fetch("/api/v1/orders", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        credentials: "include",
-        body: JSON.stringify(payload),
-      });
+      const checkoutEndpoints = [
+        "/api/v1/orders",
+        "/api/v1/checkout",
+        "/api/v1/cart/checkout",
+        "/api/v1/orders/checkout",
+      ];
 
-      if (!res.ok) {
-        if (res.status === 401) {
+      let lastRes: Response | null = null;
+      for (const endpoint of checkoutEndpoints) {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          credentials: "include",
+          body: JSON.stringify(payload),
+        });
+        lastRes = res;
+
+        if (res.ok) {
+          router.push("/orders");
+          return;
+        }
+
+        if (res.status !== 404 && res.status !== 405) {
+          break;
+        }
+      }
+
+      if (lastRes) {
+        if (lastRes.status === 401) {
           setError(t("cart.unauthorizedError"));
           return;
         }
-        if (res.status === 403) {
+        if (lastRes.status === 403) {
           setError(t("cart.forbiddenRoleError"));
           return;
         }
-        const rawText = await res.text().catch(() => "");
+        const allowHeader = lastRes.headers.get("allow");
+        const rawText = await lastRes.text().catch(() => "");
         let parsedJson: unknown = null;
         try {
           parsedJson = rawText ? JSON.parse(rawText) : null;
         } catch {
           parsedJson = null;
         }
-        setError(
-          extractApiError(
-            parsedJson,
-            rawText,
-            `${t("common.errorGeneric")} (HTTP ${res.status})`
-          )
-        );
-        return;
+        const fallbackMsg = allowHeader
+          ? `${t("common.errorGeneric")} (HTTP ${lastRes.status}, Allow: ${allowHeader})`
+          : `${t("common.errorGeneric")} (HTTP ${lastRes.status})`;
+        setError(extractApiError(parsedJson, rawText, fallbackMsg));
       }
-
-      router.push("/orders");
     } catch {
       setError(t("common.errorGeneric"));
     } finally {
