@@ -82,20 +82,25 @@ async function readResponseError(res: Response, fallback: string): Promise<strin
   return extractApiError(parsedJson, rawText, `${fallback} (HTTP ${res.status})`);
 }
 
-function normalizeSellerProducts(payload: unknown): SellerProduct[] {
-  let list: unknown[] = [];
-  if (Array.isArray(payload)) list = payload;
-  else if (payload && typeof payload === "object") {
+function extractList(payload: unknown): unknown[] {
+  if (Array.isArray(payload)) return payload;
+  if (payload && typeof payload === "object") {
     const obj = payload as Record<string, unknown>;
-    if (Array.isArray(obj.items)) list = obj.items;
-    else if (Array.isArray(obj.products)) list = obj.products;
-    else if (Array.isArray(obj.data)) list = obj.data;
-    else if (obj.data && typeof obj.data === "object") {
+    for (const key of ["items", "products", "categories", "orders", "data", "results"]) {
+      if (Array.isArray(obj[key])) return obj[key] as unknown[];
+    }
+    if (obj.data && typeof obj.data === "object") {
       const nested = obj.data as Record<string, unknown>;
-      if (Array.isArray(nested.items)) list = nested.items;
-      else if (Array.isArray(nested.products)) list = nested.products;
+      for (const key of ["items", "products", "categories", "orders"]) {
+        if (Array.isArray(nested[key])) return nested[key] as unknown[];
+      }
     }
   }
+  return [];
+}
+
+function normalizeSellerProducts(payload: unknown): SellerProduct[] {
+  const list = extractList(payload);
 
   return list.map((raw) => {
     const item = (raw ?? {}) as Record<string, unknown>;
@@ -109,12 +114,14 @@ function normalizeSellerProducts(payload: unknown): SellerProduct[] {
         : undefined;
 
     const categoryId = String(
-      item.categoryId ??
+      item.categoryID ??
+        item.categoryId ??
         item.category_id ??
         item.CategoryID ??
         item.CategoryId ??
         catObj?.id ??
         catObj?.ID ??
+        catObj?.categoryID ??
         ""
     ).trim();
 
@@ -127,7 +134,7 @@ function normalizeSellerProducts(payload: unknown): SellerProduct[] {
     ).trim();
 
     return {
-      id: String(item.id ?? item.ID ?? ""),
+      id: String(item.id ?? item.ID ?? item.productID ?? item.productId ?? ""),
       title: String(item.title ?? item.name ?? item.Title ?? ""),
       price: parseNumber(
         item.priceIdr ?? item.price_idr ?? item.price ?? item.PriceIdr ?? item.Price,
@@ -141,7 +148,7 @@ function normalizeSellerProducts(payload: unknown): SellerProduct[] {
       category_id: categoryId,
       category_name: categoryName,
       seller_id: String(
-        item.sellerId ?? item.seller_id ?? sellerObj?.id ?? ""
+        item.sellerID ?? item.sellerId ?? item.seller_id ?? sellerObj?.id ?? ""
       ),
       seller_email: String(
         item.sellerEmail ?? item.seller_email ?? sellerObj?.email ?? ""
@@ -151,45 +158,26 @@ function normalizeSellerProducts(payload: unknown): SellerProduct[] {
 }
 
 function normalizeCategories(payload: unknown): CategoryItem[] {
-  let list: unknown[] = [];
-  if (Array.isArray(payload)) list = payload;
-  else if (payload && typeof payload === "object") {
-    const obj = payload as Record<string, unknown>;
-    if (Array.isArray(obj.items)) list = obj.items;
-    else if (Array.isArray(obj.categories)) list = obj.categories;
-    else if (Array.isArray(obj.data)) list = obj.data;
-    else if (obj.data && typeof obj.data === "object") {
-      const nested = obj.data as Record<string, unknown>;
-      if (Array.isArray(nested.items)) list = nested.items;
-      else if (Array.isArray(nested.categories)) list = nested.categories;
-    }
-  }
+  const list = extractList(payload);
 
   return list
     .map((raw) => {
+      if (typeof raw === "string") {
+        const val = raw.trim();
+        return { id: val, name: val };
+      }
       const c = (raw ?? {}) as Record<string, unknown>;
-      return {
-        id: String(c.id ?? c.ID ?? c.categoryId ?? c.category_id ?? "").trim(),
-        name: String(c.name ?? c.title ?? c.Name ?? "").trim(),
-      };
+      const id = String(
+        c.id ?? c.ID ?? c.categoryID ?? c.categoryId ?? c.category_id ?? ""
+      ).trim();
+      const name = String(c.name ?? c.title ?? c.label ?? c.Name ?? id).trim();
+      return { id, name };
     })
     .filter((c) => c.id !== "" && c.name !== "");
 }
 
 function normalizeIncomingOrders(payload: unknown): IncomingOrder[] {
-  let list: unknown[] = [];
-  if (Array.isArray(payload)) list = payload;
-  else if (payload && typeof payload === "object") {
-    const obj = payload as Record<string, unknown>;
-    if (Array.isArray(obj.items)) list = obj.items;
-    else if (Array.isArray(obj.orders)) list = obj.orders;
-    else if (Array.isArray(obj.data)) list = obj.data;
-    else if (obj.data && typeof obj.data === "object") {
-      const nested = obj.data as Record<string, unknown>;
-      if (Array.isArray(nested.items)) list = nested.items;
-      else if (Array.isArray(nested.orders)) list = nested.orders;
-    }
-  }
+  const list = extractList(payload);
 
   return list.map((raw) => {
     const o = (raw ?? {}) as Record<string, unknown>;
@@ -261,7 +249,7 @@ function normalizeIncomingOrders(payload: unknown): IncomingOrder[] {
     ).trim();
 
     return {
-      id: String(o.id ?? o.ID ?? ""),
+      id: String(o.id ?? o.ID ?? o.orderID ?? o.orderId ?? ""),
       total_amount: parseNumber(
         o.totalIdr ?? o.total_idr ?? o.totalAmount ?? o.total_amount ?? o.total,
         0
@@ -427,11 +415,14 @@ export default function SellerDashboardPage() {
         }
       }
 
-      // 1. Coba muat kategori dari endpoint API kategori
+      // 1. Muat kategori dari seluruh kemungkinan endpoint kategori
       const categoryEndpoints = [
         "/api/v1/categories",
-        "/api/v1/product-categories",
+        "/api/v1/products/categories",
+        "/api/v1/seller/categories",
         "/api/v1/catalog/categories",
+        "/api/v1/product-categories",
+        "/api/v1/meta/categories",
       ];
       let extractedCats: CategoryItem[] = [];
       for (const ep of categoryEndpoints) {
@@ -458,19 +449,12 @@ export default function SellerDashboardPage() {
         extractedCats = Array.from(catMap.entries()).map(([id, name]) => ({ id, name }));
       }
 
-      // 3. Jika endpoint list produk tidak menyertakan categoryId, ambil dari detail produk (/api/v1/products/:id)
+      // 3. Ambil detail produk (/api/v1/products/:id) untuk memperoleh categoryID jika belum ada di list
       if (extractedCats.length === 0 && combinedProducts.length > 0) {
-        const sampleByCatName = new Map<string, SellerProduct>();
-        for (const p of combinedProducts) {
-          const key = p.category_name || p.id;
-          if (!sampleByCatName.has(key) && sampleByCatName.size < 6) {
-            sampleByCatName.set(key, p);
-          }
-        }
-
+        const samples = combinedProducts.slice(0, 8);
         const catMap = new Map<string, string>();
         await Promise.all(
-          Array.from(sampleByCatName.values()).map(async (sample) => {
+          samples.map(async (sample) => {
             if (!sample.id) return;
             const detailRes = await fetch(
               `/api/v1/products/${encodeURIComponent(sample.id)}`,
@@ -478,20 +462,23 @@ export default function SellerDashboardPage() {
             ).catch(() => null);
             if (detailRes && detailRes.ok) {
               const detailData = await detailRes.json().catch(() => ({}));
-              const dObj = (detailData?.product ?? detailData?.data ?? detailData ?? {}) as Record<
-                string,
-                unknown
-              >;
+              const dObj = (detailData?.item ??
+                detailData?.product ??
+                detailData?.data ??
+                detailData ??
+                {}) as Record<string, unknown>;
               const catObj =
                 dObj.category && typeof dObj.category === "object"
                   ? (dObj.category as Record<string, unknown>)
                   : undefined;
               const cid = String(
-                dObj.categoryId ??
+                dObj.categoryID ??
+                  dObj.categoryId ??
                   dObj.category_id ??
                   dObj.CategoryID ??
                   catObj?.id ??
                   catObj?.ID ??
+                  catObj?.categoryID ??
                   ""
               ).trim();
               const cname = String(
@@ -513,6 +500,17 @@ export default function SellerDashboardPage() {
           })
         );
         extractedCats = Array.from(catMap.entries()).map(([id, name]) => ({ id, name }));
+      }
+
+      // 4. Fallback kategori nama apabila backend menggunakan nama kategori langsung
+      if (extractedCats.length === 0 && combinedProducts.length > 0) {
+        const nameSet = new Set<string>();
+        for (const p of combinedProducts) {
+          if (p.category_name) nameSet.add(p.category_name);
+        }
+        if (nameSet.size > 0) {
+          extractedCats = Array.from(nameSet).map((name) => ({ id: name, name }));
+        }
       }
 
       setProducts(loadedProducts);
@@ -567,7 +565,9 @@ export default function SellerDashboardPage() {
 
     if (resolvedCatId) {
       payload.categoryId = resolvedCatId;
+      payload.categoryID = resolvedCatId;
       payload.category_id = resolvedCatId;
+      payload.category = resolvedCatId;
     }
     if (editImageUrl.trim()) {
       payload.imageUrl = editImageUrl.trim();
@@ -638,7 +638,9 @@ export default function SellerDashboardPage() {
 
     if (chosenCat) {
       payload.categoryId = chosenCat;
+      payload.categoryID = chosenCat;
       payload.category_id = chosenCat;
+      payload.category = chosenCat;
     }
 
     if (imageUrl.trim()) {
@@ -693,26 +695,75 @@ export default function SellerDashboardPage() {
     setErrorMsg("");
     setUpdatingOrderId(orderId);
 
-    const statusCandidates: Record<"ACCEPTED" | "READY" | "RECEIVED", string[]> = {
-      ACCEPTED: ["ACCEPTED", "accepted", "CONFIRMED", "confirmed", "PROCESSING", "processing"],
-      READY: ["READY", "ready", "READY_FOR_PICKUP", "ready_for_pickup", "SHIPPED", "shipped"],
-      RECEIVED: ["RECEIVED", "received", "COMPLETED", "completed", "DELIVERED", "delivered"],
+    const encodedId = encodeURIComponent(orderId);
+    const actionEndpointsByStatus: Record<"ACCEPTED" | "READY" | "RECEIVED", string[]> = {
+      ACCEPTED: [
+        `/api/v1/seller/orders/${encodedId}/accept`,
+        `/api/v1/orders/${encodedId}/accept`,
+        `/api/v1/seller/orders/${encodedId}/confirm`,
+        `/api/v1/orders/${encodedId}/confirm`,
+        `/api/v1/seller/orders/${encodedId}`,
+        `/api/v1/orders/${encodedId}`,
+        `/api/v1/seller/orders/${encodedId}/status`,
+        `/api/v1/orders/${encodedId}/status`,
+      ],
+      READY: [
+        `/api/v1/seller/orders/${encodedId}/ready`,
+        `/api/v1/orders/${encodedId}/ready`,
+        `/api/v1/seller/orders/${encodedId}/prepare`,
+        `/api/v1/seller/orders/${encodedId}/ship`,
+        `/api/v1/seller/orders/${encodedId}`,
+        `/api/v1/orders/${encodedId}`,
+        `/api/v1/seller/orders/${encodedId}/status`,
+        `/api/v1/orders/${encodedId}/status`,
+      ],
+      RECEIVED: [
+        `/api/v1/seller/orders/${encodedId}/receive`,
+        `/api/v1/seller/orders/${encodedId}/received`,
+        `/api/v1/seller/orders/${encodedId}/complete`,
+        `/api/v1/orders/${encodedId}/receive`,
+        `/api/v1/orders/${encodedId}/received`,
+        `/api/v1/orders/${encodedId}/complete`,
+        `/api/v1/seller/orders/${encodedId}`,
+        `/api/v1/orders/${encodedId}`,
+        `/api/v1/seller/orders/${encodedId}/status`,
+        `/api/v1/orders/${encodedId}/status`,
+      ],
     };
 
-    const candidates = statusCandidates[targetStatus];
-    const urlTemplates = [
-      `/api/v1/seller/orders/${encodeURIComponent(orderId)}/status`,
-      `/api/v1/orders/${encodeURIComponent(orderId)}/status`,
-    ];
+    const statusValueCandidates: Record<"ACCEPTED" | "READY" | "RECEIVED", string[]> = {
+      ACCEPTED: ["ACCEPTED", "accepted", "CONFIRMED", "PROCESSING"],
+      READY: ["READY", "ready", "READY_FOR_PICKUP", "SHIPPED"],
+      RECEIVED: ["RECEIVED", "received", "COMPLETED", "DELIVERED"],
+    };
+
+    const urls = actionEndpointsByStatus[targetStatus];
+    const statusValues = statusValueCandidates[targetStatus];
 
     try {
       let lastRes: Response | null = null;
 
-      for (const url of urlTemplates) {
-        for (const method of ["PATCH", "PUT", "POST"] as const) {
-          let routeUnsupported = false;
+      for (const url of urls) {
+        const isActionSubroute =
+          url.endsWith("/accept") ||
+          url.endsWith("/confirm") ||
+          url.endsWith("/ready") ||
+          url.endsWith("/prepare") ||
+          url.endsWith("/ship") ||
+          url.endsWith("/receive") ||
+          url.endsWith("/received") ||
+          url.endsWith("/complete");
 
-          for (const candidateStatus of candidates) {
+        const methodsToTry: Array<"POST" | "PATCH" | "PUT"> = isActionSubroute
+          ? ["POST", "PATCH", "PUT"]
+          : ["PATCH", "PUT", "POST"];
+
+        for (const method of methodsToTry) {
+          const bodiesToTry = isActionSubroute
+            ? [JSON.stringify({ status: targetStatus })]
+            : statusValues.map((st) => JSON.stringify({ status: st }));
+
+          for (const bodyStr of bodiesToTry) {
             const res = await fetch(url, {
               method,
               headers: {
@@ -720,7 +771,7 @@ export default function SellerDashboardPage() {
                 Accept: "application/json",
               },
               credentials: "include",
-              body: JSON.stringify({ status: candidateStatus }),
+              body: bodyStr,
             });
             lastRes = res;
 
@@ -731,7 +782,6 @@ export default function SellerDashboardPage() {
             }
 
             if (res.status === 404 || res.status === 405) {
-              routeUnsupported = true;
               break;
             }
 
@@ -739,10 +789,6 @@ export default function SellerDashboardPage() {
               setErrorMsg(await readResponseError(res, t("common.errorGeneric")));
               return;
             }
-          }
-
-          if (routeUnsupported) {
-            continue;
           }
         }
       }
@@ -773,7 +819,7 @@ export default function SellerDashboardPage() {
     setSubmittingKtp(true);
 
     try {
-      // 1. Coba unggah berkas ke endpoint upload jika tersedia untuk memperoleh URL hosted
+      // 1. Coba unggah berkas jika endpoint upload tersedia
       let finalKtpUrl = "";
       const uploadEndpoints = [
         "/api/v1/uploads",
@@ -800,6 +846,7 @@ export default function SellerDashboardPage() {
             upData.url ??
               upData.ktpUrl ??
               upData.ktp_url ??
+              upData.ktpImageUrl ??
               upData.fileUrl ??
               upData.path ??
               upData.data?.url ??
@@ -820,12 +867,45 @@ export default function SellerDashboardPage() {
         finalKtpUrl = `/uploads/ktp/${Date.now()}-${safeName || "ktp.jpg"}`;
       }
 
-      // 3. Kirim payload JSON sesuai kontrak POST /api/v1/seller/verification
+      // 3. Kirim seluruh variasi nama field JSON foto KTP yang digunakan struct Go
       const verificationEndpoints = [
         "/api/v1/seller/verification",
         "/api/v1/seller/verifications",
         "/api/v1/seller/ktp",
       ];
+
+      const ktpPayload = {
+        ktpImageUrl: finalKtpUrl,
+        ktp_image_url: finalKtpUrl,
+        ktpPhotoUrl: finalKtpUrl,
+        ktp_photo_url: finalKtpUrl,
+        ktpUrl: finalKtpUrl,
+        ktp_url: finalKtpUrl,
+        ktpImage: finalKtpUrl,
+        ktp_image: finalKtpUrl,
+        ktpPhoto: finalKtpUrl,
+        ktp_photo: finalKtpUrl,
+        ktpFile: finalKtpUrl,
+        ktp_file: finalKtpUrl,
+        ktpFileUrl: finalKtpUrl,
+        ktp_file_url: finalKtpUrl,
+        ktp: finalKtpUrl,
+        fotoKtp: finalKtpUrl,
+        foto_ktp: finalKtpUrl,
+        fotoKtpUrl: finalKtpUrl,
+        foto_ktp_url: finalKtpUrl,
+        photoUrl: finalKtpUrl,
+        photo_url: finalKtpUrl,
+        imageUrl: finalKtpUrl,
+        image_url: finalKtpUrl,
+        fileUrl: finalKtpUrl,
+        file_url: finalKtpUrl,
+        documentUrl: finalKtpUrl,
+        document_url: finalKtpUrl,
+        idCardUrl: finalKtpUrl,
+        id_card_url: finalKtpUrl,
+        url: finalKtpUrl,
+      };
 
       let lastRes: Response | null = null;
       for (const endpoint of verificationEndpoints) {
@@ -836,14 +916,7 @@ export default function SellerDashboardPage() {
             Accept: "application/json",
           },
           credentials: "include",
-          body: JSON.stringify({
-            ktpUrl: finalKtpUrl,
-            ktp_url: finalKtpUrl,
-            imageUrl: finalKtpUrl,
-            image_url: finalKtpUrl,
-            fileUrl: finalKtpUrl,
-            url: finalKtpUrl,
-          }),
+          body: JSON.stringify(ktpPayload),
         });
         lastRes = res;
 
