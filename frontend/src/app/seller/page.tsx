@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useI18n } from "@/components/I18nProvider";
 import { formatCurrencyIdr } from "@/lib/i18n";
 import { TranslationKey } from "@/lib/keys";
@@ -14,6 +14,8 @@ const DEFAULT_CATEGORIES = [
   "Perlengkapan Kos & Rumah Tangga",
   "Jasa & Lainnya",
 ];
+
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
 interface SellerProduct {
   id: string;
@@ -53,6 +55,12 @@ function parseNumber(val: unknown, fallback = 0): number {
     if (Number.isFinite(parsed)) return parsed;
   }
   return fallback;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function extractApiError(data: unknown, rawText: string, fallback: string): string {
@@ -206,8 +214,76 @@ function normalizeVerificationState(rawStatus: string): "APPROVED" | "PENDING" |
   return "";
 }
 
+async function uploadProductImageToServer(
+  file: File,
+  fallbackError: string
+): Promise<string> {
+  const attemptFieldGroups: string[][] = [
+    ["image_file", "image"],
+    ["file", "product_image"],
+  ];
+
+  let lastRes: Response | null = null;
+
+  for (const fields of attemptFieldGroups) {
+    const formData = new FormData();
+    for (const fieldName of fields) {
+      formData.append(fieldName, file);
+    }
+
+    const res = await fetch("/api/v1/seller/products/upload-image", {
+      method: "POST",
+      credentials: "include",
+      body: formData,
+    });
+    lastRes = res;
+
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const obj = (data ?? {}) as Record<string, unknown>;
+      const nested =
+        obj.data && typeof obj.data === "object"
+          ? (obj.data as Record<string, unknown>)
+          : undefined;
+      const prodObj =
+        obj.product && typeof obj.product === "object"
+          ? (obj.product as Record<string, unknown>)
+          : undefined;
+
+      const uploadedUrl = String(
+        obj.image_url ??
+          obj.imageUrl ??
+          obj.url ??
+          obj.public_url ??
+          obj.publicUrl ??
+          obj.path ??
+          nested?.image_url ??
+          nested?.url ??
+          prodObj?.image_url ??
+          ""
+      ).trim();
+
+      if (uploadedUrl) {
+        return uploadedUrl;
+      }
+      throw new Error(fallbackError);
+    }
+
+    if (res.status !== 400) {
+      break;
+    }
+  }
+
+  if (lastRes) {
+    throw new Error(await readResponseError(lastRes, fallbackError));
+  }
+  throw new Error(fallbackError);
+}
+
 export default function SellerDashboardPage() {
   const { t, locale } = useI18n();
+  const isEn = locale === "en";
+
   const [activeTab, setActiveTab] = useState<"products" | "orders" | "verification">("products");
   const [products, setProducts] = useState<SellerProduct[]>([]);
   const [categories, setCategories] = useState<string[]>(DEFAULT_CATEGORIES);
@@ -218,16 +294,20 @@ export default function SellerDashboardPage() {
   const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
-  // Form tambah produk
+  // Form tambah produk (unggah berkas dari penyimpanan internal)
+  const addImageInputRef = useRef<HTMLInputElement | null>(null);
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState(DEFAULT_CATEGORIES[0]);
   const [price, setPrice] = useState("");
   const [stock, setStock] = useState("10");
   const [description, setDescription] = useState("");
-  const [imageUrl, setImageUrl] = useState("");
+  const [productImageFile, setProductImageFile] = useState<File | null>(null);
+  const [productImagePreview, setProductImagePreview] = useState<string>("");
+  const [dragOverAddImage, setDragOverAddImage] = useState(false);
   const [submittingProduct, setSubmittingProduct] = useState(false);
 
   // State edit produk
+  const editImageInputRef = useRef<HTMLInputElement | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editCategory, setEditCategory] = useState(DEFAULT_CATEGORIES[0]);
@@ -235,14 +315,18 @@ export default function SellerDashboardPage() {
   const [editStock, setEditStock] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editImageUrl, setEditImageUrl] = useState("");
+  const [editImageFile, setEditImageFile] = useState<File | null>(null);
+  const [editImagePreview, setEditImagePreview] = useState<string>("");
   const [savingEdit, setSavingEdit] = useState(false);
 
   // State & Form Verifikasi KTP
+  const ktpInputRef = useRef<HTMLInputElement | null>(null);
   const [verificationStatus, setVerificationStatus] = useState<"APPROVED" | "PENDING" | "REJECTED" | "">("");
   const [verificationNote, setVerificationNote] = useState<string>("");
   const [existingEvidenceUrl, setExistingEvidenceUrl] = useState<string>("");
   const [ktpFile, setKtpFile] = useState<File | null>(null);
   const [ktpPreviewUrl, setKtpPreviewUrl] = useState<string>("");
+  const [dragOverKtp, setDragOverKtp] = useState(false);
   const [submittingKtp, setSubmittingKtp] = useState(false);
 
   const loadOrders = useCallback(async () => {
@@ -336,6 +420,62 @@ export default function SellerDashboardPage() {
     loadData();
   }, [loadData]);
 
+  function validateImageFile(file: File): string | null {
+    if (!file.type.startsWith("image/")) {
+      return isEn
+        ? "Please select a valid image file (JPG, PNG, or WEBP)."
+        : "Pilih berkas gambar yang valid (JPG, PNG, atau WEBP).";
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      return isEn
+        ? "Image size must not exceed 5 MB."
+        : "Ukuran foto maksimal 5 MB.";
+    }
+    return null;
+  }
+
+  function handleSelectProductImage(file: File | null) {
+    if (!file) {
+      if (productImagePreview) URL.revokeObjectURL(productImagePreview);
+      setProductImageFile(null);
+      setProductImagePreview("");
+      if (addImageInputRef.current) addImageInputRef.current.value = "";
+      return;
+    }
+
+    const validationErr = validateImageFile(file);
+    if (validationErr) {
+      setErrorMsg(validationErr);
+      return;
+    }
+
+    setErrorMsg("");
+    if (productImagePreview) URL.revokeObjectURL(productImagePreview);
+    setProductImageFile(file);
+    setProductImagePreview(URL.createObjectURL(file));
+  }
+
+  function handleSelectEditImage(file: File | null) {
+    if (!file) {
+      if (editImagePreview) URL.revokeObjectURL(editImagePreview);
+      setEditImageFile(null);
+      setEditImagePreview("");
+      if (editImageInputRef.current) editImageInputRef.current.value = "";
+      return;
+    }
+
+    const validationErr = validateImageFile(file);
+    if (validationErr) {
+      setErrorMsg(validationErr);
+      return;
+    }
+
+    setErrorMsg("");
+    if (editImagePreview) URL.revokeObjectURL(editImagePreview);
+    setEditImageFile(file);
+    setEditImagePreview(URL.createObjectURL(file));
+  }
+
   function startEditing(prod: SellerProduct) {
     setErrorMsg("");
     setNotice("");
@@ -346,9 +486,11 @@ export default function SellerDashboardPage() {
     setEditStock(String(prod.stock));
     setEditDescription(prod.description);
     setEditImageUrl(prod.image_url);
+    handleSelectEditImage(null);
   }
 
   function cancelEditing() {
+    handleSelectEditImage(null);
     setEditingId(null);
   }
 
@@ -361,18 +503,26 @@ export default function SellerDashboardPage() {
     const numericStock = Math.max(0, Math.round(Number(editStock) || 0));
     const chosenCat = (editCategory || category || DEFAULT_CATEGORIES[0]).trim();
 
-    const payload = {
-      title: editTitle.trim(),
-      category: chosenCat,
-      price_idr: numericPrice,
-      priceIdr: numericPrice,
-      stock: numericStock,
-      description: editDescription.trim(),
-      image_url: editImageUrl.trim(),
-      imageUrl: editImageUrl.trim(),
-    };
-
     try {
+      let finalImageUrl = editImageUrl.trim();
+      if (editImageFile) {
+        finalImageUrl = await uploadProductImageToServer(
+          editImageFile,
+          isEn ? "Failed to upload product photo." : "Gagal mengunggah foto produk."
+        );
+      }
+
+      const payload = {
+        title: editTitle.trim(),
+        category: chosenCat,
+        price_idr: numericPrice,
+        priceIdr: numericPrice,
+        stock: numericStock,
+        description: editDescription.trim(),
+        image_url: finalImageUrl,
+        imageUrl: finalImageUrl,
+      };
+
       let lastRes: Response | null = null;
       for (const method of ["PATCH", "PUT"] as const) {
         const res = await fetch(`/api/v1/seller/products/${encodeURIComponent(productId)}`, {
@@ -388,6 +538,7 @@ export default function SellerDashboardPage() {
 
         if (res.ok) {
           setNotice(t("seller.productUpdated"));
+          handleSelectEditImage(null);
           setEditingId(null);
           await loadData();
           return;
@@ -401,8 +552,8 @@ export default function SellerDashboardPage() {
       if (lastRes) {
         setErrorMsg(await readResponseError(lastRes, t("common.errorGeneric")));
       }
-    } catch {
-      setErrorMsg(t("common.errorGeneric"));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t("common.errorGeneric"));
     } finally {
       setSavingEdit(false);
     }
@@ -418,18 +569,26 @@ export default function SellerDashboardPage() {
     const numericStock = Math.max(0, Math.round(Number(stock) || 0));
     const chosenCat = (category || DEFAULT_CATEGORIES[0]).trim();
 
-    const payload = {
-      title: title.trim(),
-      category: chosenCat,
-      price_idr: numericPrice,
-      priceIdr: numericPrice,
-      stock: numericStock,
-      description: description.trim(),
-      image_url: imageUrl.trim(),
-      imageUrl: imageUrl.trim(),
-    };
-
     try {
+      let uploadedImageUrl = "";
+      if (productImageFile) {
+        uploadedImageUrl = await uploadProductImageToServer(
+          productImageFile,
+          isEn ? "Failed to upload product photo." : "Gagal mengunggah foto produk."
+        );
+      }
+
+      const payload = {
+        title: title.trim(),
+        category: chosenCat,
+        price_idr: numericPrice,
+        priceIdr: numericPrice,
+        stock: numericStock,
+        description: description.trim(),
+        image_url: uploadedImageUrl,
+        imageUrl: uploadedImageUrl,
+      };
+
       const res = await fetch("/api/v1/seller/products", {
         method: "POST",
         headers: {
@@ -446,14 +605,14 @@ export default function SellerDashboardPage() {
         setPrice("");
         setStock("10");
         setDescription("");
-        setImageUrl("");
+        handleSelectProductImage(null);
         await loadData();
         return;
       }
 
       setErrorMsg(await readResponseError(res, t("common.errorGeneric")));
-    } catch {
-      setErrorMsg(t("common.errorGeneric"));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t("common.errorGeneric"));
     } finally {
       setSubmittingProduct(false);
     }
@@ -493,11 +652,24 @@ export default function SellerDashboardPage() {
   }
 
   function handleSelectKtpFile(file: File | null) {
-    setKtpFile(file);
-    if (ktpPreviewUrl) {
-      URL.revokeObjectURL(ktpPreviewUrl);
+    if (!file) {
+      if (ktpPreviewUrl) URL.revokeObjectURL(ktpPreviewUrl);
+      setKtpFile(null);
+      setKtpPreviewUrl("");
+      if (ktpInputRef.current) ktpInputRef.current.value = "";
+      return;
     }
-    setKtpPreviewUrl(file ? URL.createObjectURL(file) : "");
+
+    const validationErr = validateImageFile(file);
+    if (validationErr) {
+      setErrorMsg(validationErr);
+      return;
+    }
+
+    setErrorMsg("");
+    if (ktpPreviewUrl) URL.revokeObjectURL(ktpPreviewUrl);
+    setKtpFile(file);
+    setKtpPreviewUrl(URL.createObjectURL(file));
   }
 
   async function handleUploadKtp(e: React.FormEvent) {
@@ -538,27 +710,134 @@ export default function SellerDashboardPage() {
     }
   }
 
-  return (
-    <div className="mx-auto max-w-6xl px-4 py-10">
-      <h1 className="text-2xl font-bold text-[#0B2447] dark:text-amber-400">
-        {t("seller.title")}
-      </h1>
+  const totalStock = products.reduce((sum, p) => sum + p.stock, 0);
+  const activeOrdersCount = orders.filter(
+    (o) => o.status === "PENDING" || o.status === "ACCEPTED" || o.status === "READY"
+  ).length;
 
-      <div className="mt-6 flex flex-wrap gap-2">
+  return (
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:py-10 space-y-6">
+      {/* Header Banner & Ringkasan Toko */}
+      <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-gradient-to-br from-[#0B2447] via-[#102E5A] to-[#0B2447] p-6 text-white shadow-md dark:border-slate-800 sm:p-8">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 px-3 py-1 text-[11px] font-bold tracking-wide text-amber-300 ring-1 ring-amber-400/30">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              {isEn ? "Campus Seller Workspace" : "Pusat Kelola Toko Kampus"}
+            </span>
+            <h1 className="mt-2.5 text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+              {t("seller.title")}
+            </h1>
+            <p className="mt-1 text-xs text-slate-300 sm:text-sm">
+              {isEn
+                ? "Manage your storefront catalog, incoming campus orders, and KTP seller verification."
+                : "Kelola etalase produk, proses pesanan mahasiswa, dan status verifikasi KTP penjual."}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("verification");
+              setErrorMsg("");
+              loadVerificationStatus();
+            }}
+            className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+              verificationStatus === "APPROVED"
+                ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40"
+                : verificationStatus === "PENDING"
+                ? "bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/40"
+                : "bg-white/10 text-slate-200 ring-1 ring-white/20 hover:bg-white/20"
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                verificationStatus === "APPROVED"
+                  ? "bg-emerald-400"
+                  : verificationStatus === "PENDING"
+                  ? "bg-amber-400"
+                  : "bg-slate-400"
+              }`}
+            />
+            {verificationStatus === "APPROVED"
+              ? t("seller.verifiedBadge")
+              : verificationStatus === "PENDING"
+              ? t("seller.pendingBadge")
+              : verificationStatus === "REJECTED"
+              ? t("seller.rejectedBadge")
+              : t("seller.unverifiedBadge")}
+          </button>
+        </div>
+
+        {/* Kartu KPI Ringkasan */}
+        <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-2xl bg-white/10 px-4 py-3.5 backdrop-blur-xs ring-1 ring-white/10">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-slate-300">
+              {isEn ? "Storefront Items" : "Produk Etalase"}
+            </p>
+            <div className="mt-1 flex items-baseline justify-between">
+              <span className="text-2xl font-extrabold text-amber-400">{products.length}</span>
+              <span className="text-xs text-slate-300">
+                {isEn ? `${totalStock} units in stock` : `${totalStock} total stok`}
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-white/10 px-4 py-3.5 backdrop-blur-xs ring-1 ring-white/10">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-slate-300">
+              {isEn ? "Active Orders" : "Pesanan Aktif"}
+            </p>
+            <div className="mt-1 flex items-baseline justify-between">
+              <span className="text-2xl font-extrabold text-amber-400">{activeOrdersCount}</span>
+              <span className="text-xs text-slate-300">
+                {isEn ? `${orders.length} total orders` : `${orders.length} total pesanan`}
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-white/10 px-4 py-3.5 backdrop-blur-xs ring-1 ring-white/10">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-slate-300">
+              {isEn ? "Identity Badge" : "Status Verifikasi"}
+            </p>
+            <div className="mt-1 flex items-baseline justify-between">
+              <span className="text-sm font-bold text-white">
+                {verificationStatus === "APPROVED"
+                  ? t("seller.verifiedBadge")
+                  : verificationStatus === "PENDING"
+                  ? t("seller.pendingBadge")
+                  : verificationStatus === "REJECTED"
+                  ? t("seller.rejectedBadge")
+                  : t("seller.unverifiedBadge")}
+              </span>
+              <span className="text-[11px] text-amber-300">KTP Kampus</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Navigasi Tab */}
+      <div className="inline-flex flex-wrap gap-1.5 rounded-2xl border border-slate-200 bg-slate-100/80 p-1.5 dark:border-slate-800 dark:bg-slate-900">
         <button
           type="button"
           onClick={() => {
             setActiveTab("products");
             setErrorMsg("");
           }}
-          className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
+          className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition ${
             activeTab === "products"
-              ? "bg-[#0B2447] text-amber-400 dark:bg-amber-400 dark:text-[#0B2447]"
-              : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              ? "bg-[#0B2447] text-amber-400 shadow-xs dark:bg-amber-400 dark:text-[#0B2447]"
+              : "text-slate-600 hover:bg-white/80 hover:text-[#0B2447] dark:text-slate-300 dark:hover:bg-slate-800"
           }`}
         >
-          {t("seller.tabProducts")}
+          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+          </svg>
+          <span>{t("seller.tabProducts")}</span>
+          <span className="rounded-full bg-black/10 px-2 py-0.5 text-[10px] dark:bg-white/10">
+            {products.length}
+          </span>
         </button>
+
         <button
           type="button"
           onClick={() => {
@@ -566,14 +845,21 @@ export default function SellerDashboardPage() {
             setErrorMsg("");
             loadOrders();
           }}
-          className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
+          className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition ${
             activeTab === "orders"
-              ? "bg-[#0B2447] text-amber-400 dark:bg-amber-400 dark:text-[#0B2447]"
-              : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              ? "bg-[#0B2447] text-amber-400 shadow-xs dark:bg-amber-400 dark:text-[#0B2447]"
+              : "text-slate-600 hover:bg-white/80 hover:text-[#0B2447] dark:text-slate-300 dark:hover:bg-slate-800"
           }`}
         >
-          {t("seller.tabOrders")} ({orders.length})
+          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+          </svg>
+          <span>{t("seller.tabOrders")}</span>
+          <span className="rounded-full bg-black/10 px-2 py-0.5 text-[10px] dark:bg-white/10">
+            {orders.length}
+          </span>
         </button>
+
         <button
           type="button"
           onClick={() => {
@@ -581,40 +867,67 @@ export default function SellerDashboardPage() {
             setErrorMsg("");
             loadVerificationStatus();
           }}
-          className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
+          className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition ${
             activeTab === "verification"
-              ? "bg-[#0B2447] text-amber-400 dark:bg-amber-400 dark:text-[#0B2447]"
-              : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              ? "bg-[#0B2447] text-amber-400 shadow-xs dark:bg-amber-400 dark:text-[#0B2447]"
+              : "text-slate-600 hover:bg-white/80 hover:text-[#0B2447] dark:text-slate-300 dark:hover:bg-slate-800"
           }`}
         >
-          {t("seller.tabVerification")}
+          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+          </svg>
+          <span>{t("seller.tabVerification")}</span>
         </button>
       </div>
 
+      {/* Notifikasi Sukses / Galat */}
       {notice && (
-        <div className="mt-5 rounded-xl bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-          {notice}
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice("")}
+            className="text-emerald-600 hover:text-emerald-900 dark:text-emerald-400"
+          >
+            ✕
+          </button>
         </div>
       )}
 
       {errorMsg && (
-        <div className="mt-5 rounded-xl bg-red-50 px-4 py-3 text-xs font-medium text-red-700 dark:bg-red-950/60 dark:text-red-300">
-          {errorMsg}
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700 dark:border-red-800/70 dark:bg-red-950/60 dark:text-red-300">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg("")}
+            className="text-red-500 hover:text-red-800 dark:text-red-400"
+          >
+            ✕
+          </button>
         </div>
       )}
 
+      {/* TAB 1: PRODUK ETALASE */}
       {activeTab === "products" && (
-        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="grid grid-cols-1 gap-7 lg:grid-cols-12">
+          {/* Form Tambah Produk */}
           <form
             onSubmit={handleAddProduct}
-            className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-5"
+            className="h-fit space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-5"
           >
-            <h2 className="font-bold text-[#0B2447] dark:text-amber-400">
-              {t("seller.addProductTitle")}
-            </h2>
+            <div className="border-b border-slate-100 pb-3 dark:border-slate-800">
+              <h2 className="text-base font-bold text-[#0B2447] dark:text-amber-400">
+                {t("seller.addProductTitle")}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                {isEn
+                  ? "Upload a clear product photo directly from your device storage."
+                  : "Unggah foto produk langsung dari galeri atau penyimpanan internal perangkat Anda."}
+              </p>
+            </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200">
                 {t("seller.productTitleLabel")}
               </label>
               <input
@@ -622,19 +935,24 @@ export default function SellerDashboardPage() {
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                placeholder={
+                  isEn
+                    ? "e.g., Calculus Textbook 2nd Ed"
+                    : "Contoh: Modul Praktikum Algoritma & Pemrograman"
+                }
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 transition focus:border-[#0B2447] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:border-amber-400"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200">
                 {t("seller.categoryLabel")}
               </label>
               <select
                 required
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 transition focus:border-[#0B2447] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:border-amber-400"
               >
                 {categories.map((cat) => (
                   <option key={cat} value={cat}>
@@ -646,7 +964,7 @@ export default function SellerDashboardPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200">
                   {t("seller.priceLabel")}
                 </label>
                 <input
@@ -655,11 +973,12 @@ export default function SellerDashboardPage() {
                   min={1}
                   value={price}
                   onChange={(e) => setPrice(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  placeholder="15000"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 transition focus:border-[#0B2447] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:border-amber-400"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200">
                   {t("seller.stockLabel")}
                 </label>
                 <input
@@ -668,54 +987,149 @@ export default function SellerDashboardPage() {
                   min={0}
                   value={stock}
                   onChange={(e) => setStock(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 transition focus:border-[#0B2447] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:border-amber-400"
                 />
               </div>
             </div>
 
+            {/* Pemilih Foto dari Penyimpanan Internal */}
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200">
                 {t("seller.imageLabel")}
               </label>
+
               <input
-                type="text"
-                value={imageUrl}
-                onChange={(e) => setImageUrl(e.target.value)}
-                placeholder={t("seller.imageUrlPlaceholder")}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                ref={addImageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/jpg"
+                onChange={(e) => handleSelectProductImage(e.target.files?.[0] ?? null)}
+                className="hidden"
               />
+
+              {productImagePreview && productImageFile ? (
+                <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/80">
+                  <div className="relative h-44 w-full bg-slate-100 dark:bg-slate-800">
+                    <img
+                      src={productImagePreview}
+                      alt="Pratinjau Foto Produk"
+                      className="h-full w-full object-contain"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-3.5 py-2.5 dark:border-slate-700">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        {productImageFile.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {formatFileSize(productImageFile.size)}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => addImageInputRef.current?.click()}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
+                      >
+                        {isEn ? "Change" : "Ganti"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectProductImage(null)}
+                        className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-100 dark:border-red-800/60 dark:bg-red-950/50 dark:text-red-300"
+                      >
+                        {isEn ? "Remove" : "Hapus"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => addImageInputRef.current?.click()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      addImageInputRef.current?.click();
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOverAddImage(true);
+                  }}
+                  onDragLeave={() => setDragOverAddImage(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverAddImage(false);
+                    const dropped = e.dataTransfer.files?.[0] ?? null;
+                    handleSelectProductImage(dropped);
+                  }}
+                  className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-6 text-center transition ${
+                    dragOverAddImage
+                      ? "border-[#0B2447] bg-[#0B2447]/5 dark:border-amber-400 dark:bg-amber-400/10"
+                      : "border-slate-300 bg-slate-50/70 hover:border-[#0B2447] hover:bg-slate-100/70 dark:border-slate-700 dark:bg-slate-800/50 dark:hover:border-amber-400"
+                  }`}
+                >
+                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#0B2447]/10 text-[#0B2447] dark:bg-amber-400/15 dark:text-amber-400">
+                    <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                    </svg>
+                  </div>
+                  <p className="mt-2.5 text-xs font-bold text-[#0B2447] dark:text-amber-400">
+                    {isEn
+                      ? "Choose photo from device storage"
+                      : "Pilih Foto dari Penyimpanan Internal"}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    {isEn
+                      ? "Click to browse or drag & drop (JPG, PNG, WEBP • Max 5 MB)"
+                      : "Klik untuk memilih berkas atau seret foto ke sini (JPG, PNG, WEBP • Maks. 5 MB)"}
+                  </p>
+                </div>
+              )}
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200">
                 {t("seller.descriptionLabel")}
               </label>
               <textarea
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                placeholder={
+                  isEn
+                    ? "Condition, edition, or campus handover notes..."
+                    : "Jelaskan kondisi barang, kelengkapan, atau catatan titik temu kampus..."
+                }
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 transition focus:border-[#0B2447] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:border-amber-400"
               />
             </div>
 
             <button
               type="submit"
               disabled={submittingProduct}
-              className="rounded-xl bg-[#0B2447] px-5 py-2.5 text-xs font-bold text-amber-400 transition hover:bg-[#103160] disabled:opacity-60 dark:bg-amber-400 dark:text-[#0B2447] dark:hover:bg-amber-300"
+              className="w-full rounded-xl bg-[#0B2447] px-5 py-3 text-xs font-bold text-amber-400 shadow-xs transition hover:bg-[#103160] disabled:opacity-60 dark:bg-amber-400 dark:text-[#0B2447] dark:hover:bg-amber-300"
             >
               {submittingProduct ? t("common.loading") : t("seller.addProductBtn")}
             </button>
           </form>
 
+          {/* Daftar Produk Etalase */}
           <div className="space-y-4 lg:col-span-7">
-            <h2 className="font-bold text-[#0B2447] dark:text-amber-400">
-              {t("seller.myProductsTitle")} ({products.length})
-            </h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-[#0B2447] dark:text-amber-400">
+                {t("seller.myProductsTitle")} ({products.length})
+              </h2>
+            </div>
 
             {loadingProducts ? (
-              <p className="text-sm text-slate-500 dark:text-slate-400">{t("common.loading")}</p>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="h-64 animate-pulse rounded-3xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+                <div className="h-64 animate-pulse rounded-3xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+              </div>
             ) : products.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+              <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
                 {t("seller.noProductsYet")}
               </div>
             ) : (
@@ -725,19 +1139,33 @@ export default function SellerDashboardPage() {
                   return (
                     <div
                       key={prod.id}
-                      className="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
+                      className="group flex flex-col overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-xs transition hover:shadow-md dark:border-slate-800 dark:bg-slate-900"
                     >
-                      <div className="h-32 bg-slate-100 dark:bg-slate-800">
-                        {prod.image_url ? (
+                      <div className="relative h-40 overflow-hidden bg-slate-100 dark:bg-slate-800">
+                        {isEditing && editImagePreview ? (
+                          <img
+                            src={editImagePreview}
+                            alt={editTitle}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : prod.image_url ? (
                           <img
                             src={prod.image_url}
                             alt={prod.title}
-                            className="h-full w-full object-cover"
+                            className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                           />
                         ) : (
-                          <div className="flex h-full items-center justify-center bg-gradient-to-br from-[#0B2447]/10 to-amber-400/15 text-xs font-bold text-[#0B2447] dark:text-amber-400">
-                            Beli-o
+                          <div className="flex h-full flex-col items-center justify-center bg-gradient-to-br from-[#0B2447]/10 via-slate-100 to-amber-400/20 text-xs font-bold text-[#0B2447] dark:from-[#0B2447]/40 dark:via-slate-800 dark:to-amber-400/15 dark:text-amber-400">
+                            <span>Beli-o</span>
+                            <span className="mt-0.5 text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                              {isEn ? "No photo uploaded" : "Belum ada foto"}
+                            </span>
                           </div>
+                        )}
+                        {prod.category && !isEditing && (
+                          <span className="absolute left-3 top-3 rounded-full bg-[#0B2447]/85 px-2.5 py-1 text-[10px] font-bold text-amber-300 backdrop-blur-xs">
+                            {prod.category}
+                          </span>
                         )}
                       </div>
 
@@ -747,6 +1175,31 @@ export default function SellerDashboardPage() {
                             <p className="text-xs font-bold text-[#0B2447] dark:text-amber-400">
                               {t("seller.editProductTitle")}
                             </p>
+
+                            {/* Ganti Foto dari Penyimpanan Internal saat Edit */}
+                            <div>
+                              <input
+                                ref={editImageInputRef}
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp,image/jpg"
+                                onChange={(e) =>
+                                  handleSelectEditImage(e.target.files?.[0] ?? null)
+                                }
+                                className="hidden"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => editImageInputRef.current?.click()}
+                                className="w-full rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-[11px] font-semibold text-[#0B2447] transition hover:border-[#0B2447] dark:border-slate-700 dark:bg-slate-800 dark:text-amber-400"
+                              >
+                                {editImageFile
+                                  ? `${isEn ? "Selected" : "Terpilih"}: ${editImageFile.name}`
+                                  : isEn
+                                  ? "Choose New Photo from Storage"
+                                  : "Pilih Foto Baru dari Penyimpanan Internal"}
+                              </button>
+                            </div>
+
                             <div>
                               <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                                 {t("seller.productTitleLabel")}
@@ -755,7 +1208,7 @@ export default function SellerDashboardPage() {
                                 type="text"
                                 value={editTitle}
                                 onChange={(e) => setEditTitle(e.target.value)}
-                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                               />
                             </div>
                             <div>
@@ -765,7 +1218,7 @@ export default function SellerDashboardPage() {
                               <select
                                 value={editCategory}
                                 onChange={(e) => setEditCategory(e.target.value)}
-                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                               >
                                 {categories.map((cat) => (
                                   <option key={cat} value={cat}>
@@ -784,7 +1237,7 @@ export default function SellerDashboardPage() {
                                   min={1}
                                   value={editPrice}
                                   onChange={(e) => setEditPrice(e.target.value)}
-                                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                                 />
                               </div>
                               <div>
@@ -796,7 +1249,7 @@ export default function SellerDashboardPage() {
                                   min={0}
                                   value={editStock}
                                   onChange={(e) => setEditStock(e.target.value)}
-                                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                                 />
                               </div>
                             </div>
@@ -808,7 +1261,7 @@ export default function SellerDashboardPage() {
                                 rows={2}
                                 value={editDescription}
                                 onChange={(e) => setEditDescription(e.target.value)}
-                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                               />
                             </div>
                           </div>
@@ -818,7 +1271,7 @@ export default function SellerDashboardPage() {
                               type="button"
                               disabled={savingEdit}
                               onClick={() => handleSaveEdit(prod.id)}
-                              className="flex-1 rounded-lg bg-[#0B2447] py-1.5 text-xs font-bold text-amber-400 transition hover:bg-[#103160] disabled:opacity-60 dark:bg-amber-400 dark:text-[#0B2447]"
+                              className="flex-1 rounded-xl bg-[#0B2447] py-2 text-xs font-bold text-amber-400 transition hover:bg-[#103160] disabled:opacity-60 dark:bg-amber-400 dark:text-[#0B2447]"
                             >
                               {savingEdit ? t("common.saving") : t("common.save")}
                             </button>
@@ -826,7 +1279,7 @@ export default function SellerDashboardPage() {
                               type="button"
                               disabled={savingEdit}
                               onClick={cancelEditing}
-                              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                              className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                             >
                               {t("common.cancel")}
                             </button>
@@ -835,31 +1288,32 @@ export default function SellerDashboardPage() {
                       ) : (
                         <div className="flex flex-1 flex-col justify-between p-4">
                           <div>
-                            {prod.category && (
-                              <span className="mb-1 inline-block rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                                {prod.category}
-                              </span>
-                            )}
-                            <h3 className="line-clamp-1 font-bold text-[#0B2447] dark:text-white">
+                            <h3 className="line-clamp-1 text-sm font-bold text-[#0B2447] dark:text-white">
                               {prod.title}
                             </h3>
                             <p className="mt-1 text-base font-extrabold text-amber-600 dark:text-amber-400">
                               {formatCurrencyIdr(prod.price, locale)}
                             </p>
                             {prod.description && (
-                              <p className="mt-1 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">
+                              <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                                 {prod.description}
                               </p>
                             )}
                           </div>
-                          <div className="mt-3 flex items-center justify-between gap-2 pt-2">
-                            <span className="inline-block rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                          <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                            <span
+                              className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                                prod.stock > 0
+                                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                  : "bg-red-50 text-red-600 dark:bg-red-950/60 dark:text-red-300"
+                              }`}
+                            >
                               {t("seller.stockBadge", { count: prod.stock })}
                             </span>
                             <button
                               type="button"
                               onClick={() => startEditing(prod)}
-                              className="rounded-lg border border-[#0B2447]/30 px-2.5 py-1 text-[11px] font-bold text-[#0B2447] transition hover:bg-[#0B2447] hover:text-amber-400 dark:border-amber-400/40 dark:text-amber-400 dark:hover:bg-amber-400 dark:hover:text-[#0B2447]"
+                              className="rounded-xl border border-[#0B2447]/25 px-3 py-1.5 text-[11px] font-bold text-[#0B2447] transition hover:bg-[#0B2447] hover:text-amber-400 dark:border-amber-400/40 dark:text-amber-400 dark:hover:bg-amber-400 dark:hover:text-[#0B2447]"
                             >
                               {t("seller.editProductBtn")}
                             </button>
@@ -875,151 +1329,177 @@ export default function SellerDashboardPage() {
         </div>
       )}
 
+      {/* TAB 2: PESANAN MASUK */}
       {activeTab === "orders" && (
-        <div className="mt-6 space-y-4">
-          <h2 className="font-bold text-[#0B2447] dark:text-amber-400">
-            {t("seller.incomingOrdersTitle")}
-          </h2>
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-[#0B2447] dark:text-amber-400">
+              {t("seller.incomingOrdersTitle")}
+            </h2>
+            <button
+              type="button"
+              onClick={loadOrders}
+              className="rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+            >
+              {isEn ? "Refresh" : "Segarkan"}
+            </button>
+          </div>
 
           {loadingOrders ? (
-            <p className="text-sm text-slate-500 dark:text-slate-400">{t("common.loading")}</p>
+            <div className="h-40 animate-pulse rounded-3xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
           ) : orders.length === 0 ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+            <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
               {t("seller.noOrdersYet")}
             </div>
           ) : (
-            orders.map((order) => {
-              const statusKey = `order.status.${order.status}` as TranslationKey;
-              const isBusy = updatingOrderId === order.id;
-              return (
-                <div
-                  key={order.id}
-                  className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-[#0B2447] dark:text-white">
-                      {t("orders.orderNumber", { id: order.id.slice(0, 8) })}
-                    </span>
-                    <span className="rounded-full bg-[#0B2447] px-3 py-1 text-xs font-bold text-amber-400 dark:bg-amber-400 dark:text-[#0B2447]">
-                      {t(statusKey)}
-                    </span>
-                  </div>
-
-                  <div className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
-                    <p>
-                      {t("orders.paymentLabel")}: <strong>{order.payment_method}</strong>
-                      {order.payment_status ? ` (${order.payment_status})` : ""} —{" "}
-                      <strong>{formatCurrencyIdr(order.total_amount, locale)}</strong>
-                    </p>
-                    {order.buyer_label && (
-                      <p>
-                        {t("seller.buyerLabel")}: <strong>{order.buyer_label}</strong>
-                      </p>
-                    )}
-                    {order.delivery_info && (
-                      <p>
-                        {t("seller.deliveryLabel")} ({order.delivery_method}):{" "}
-                        <span>{order.delivery_info}</span>
-                      </p>
-                    )}
-                  </div>
-
-                  {order.items.length > 0 && (
-                    <div className="mt-3 rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
-                      <p className="mb-1 font-semibold text-slate-700 dark:text-slate-200">
-                        {t("seller.orderItemsLabel")}:
-                      </p>
-                      <ul className="space-y-1 text-slate-600 dark:text-slate-300">
-                        {order.items.map((item, idx) => (
-                          <li key={idx} className="flex justify-between">
-                            <span>
-                              {item.title} × {item.quantity}
-                            </span>
-                            {item.price > 0 && (
-                              <span>{formatCurrencyIdr(item.price * item.quantity, locale)}</span>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
+            <div className="space-y-4">
+              {orders.map((order) => {
+                const statusKey = `order.status.${order.status}` as TranslationKey;
+                const isBusy = updatingOrderId === order.id;
+                return (
+                  <div
+                    key={order.id}
+                    className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:p-6"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-sm font-extrabold text-[#0B2447] dark:text-white">
+                          {t("orders.orderNumber", { id: order.id.slice(0, 8) })}
+                        </span>
+                        <span className="rounded-lg bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold uppercase text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                          {order.payment_method}
+                        </span>
+                      </div>
+                      <span className="rounded-full bg-[#0B2447] px-3.5 py-1 text-xs font-bold text-amber-400 dark:bg-amber-400 dark:text-[#0B2447]">
+                        {t(statusKey)}
+                      </span>
                     </div>
-                  )}
 
-                  {order.status !== "RECEIVED" && order.status !== "CANCELLED" && (
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      {order.status === "PENDING" && (
-                        <>
+                    <div className="mt-3 grid grid-cols-1 gap-2 text-xs text-slate-600 dark:text-slate-300 sm:grid-cols-2">
+                      {order.buyer_label && (
+                        <p>
+                          {t("seller.buyerLabel")}:{" "}
+                          <strong className="text-slate-900 dark:text-white">
+                            {order.buyer_label}
+                          </strong>
+                        </p>
+                      )}
+                      {order.delivery_info && (
+                        <p>
+                          {t("seller.deliveryLabel")}:{" "}
+                          <strong className="text-slate-900 dark:text-white">
+                            {order.delivery_info}
+                          </strong>
+                        </p>
+                      )}
+                    </div>
+
+                    {order.items.length > 0 && (
+                      <div className="mt-3.5 rounded-2xl bg-slate-50 p-3.5 text-xs dark:bg-slate-800/70">
+                        <p className="mb-2 font-bold text-slate-700 dark:text-slate-200">
+                          {t("seller.orderItemsLabel")}:
+                        </p>
+                        <ul className="space-y-1.5 text-slate-600 dark:text-slate-300">
+                          {order.items.map((item, idx) => (
+                            <li key={idx} className="flex justify-between">
+                              <span>
+                                {item.title} × {item.quantity}
+                              </span>
+                              {item.price > 0 && (
+                                <span className="font-semibold">
+                                  {formatCurrencyIdr(item.price * item.quantity, locale)}
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                        <div className="mt-2.5 flex items-center justify-between border-t border-slate-200 pt-2 font-extrabold text-[#0B2447] dark:border-slate-700 dark:text-amber-400">
+                          <span>Total</span>
+                          <span>{formatCurrencyIdr(order.total_amount, locale)}</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {order.status !== "RECEIVED" && order.status !== "CANCELLED" && (
+                      <div className="mt-4 flex flex-wrap gap-2">
+                        {order.status === "PENDING" && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => updateOrderStatus(order.id, "Diproses")}
+                              className="rounded-xl bg-amber-400 px-4 py-2 text-xs font-bold text-[#0B2447] transition hover:bg-amber-300 disabled:opacity-50"
+                            >
+                              {t("seller.acceptOrder")}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => updateOrderStatus(order.id, "Dibatalkan")}
+                              className="rounded-xl border border-red-300 px-3.5 py-2 text-xs font-semibold text-red-600 transition hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/50"
+                            >
+                              {isEn ? "Cancel" : "Batalkan"}
+                            </button>
+                          </>
+                        )}
+                        {order.status === "ACCEPTED" && (
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => updateOrderStatus(order.id, "Diproses")}
-                            className="rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-[#0B2447] hover:bg-amber-300 disabled:opacity-50"
+                            onClick={() => updateOrderStatus(order.id, "Siap")}
+                            className="rounded-xl bg-[#0B2447] px-4 py-2 text-xs font-bold text-amber-400 transition hover:bg-[#103160] disabled:opacity-50 dark:bg-amber-400 dark:text-[#0B2447]"
                           >
-                            {t("seller.acceptOrder")}
+                            {t("seller.markReady")}
                           </button>
+                        )}
+                        {order.status === "READY" && (
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => updateOrderStatus(order.id, "Dibatalkan")}
-                            className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/50"
+                            onClick={() => updateOrderStatus(order.id, "Diterima")}
+                            className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:opacity-50"
                           >
-                            {locale === "en" ? "Cancel" : "Batalkan"}
+                            {t("seller.markReceived")}
                           </button>
-                        </>
-                      )}
-                      {order.status === "ACCEPTED" && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => updateOrderStatus(order.id, "Siap")}
-                          className="rounded-lg bg-[#0B2447] px-3.5 py-1.5 text-xs font-bold text-amber-400 hover:bg-[#103160] disabled:opacity-50 dark:bg-amber-400 dark:text-[#0B2447]"
-                        >
-                          {t("seller.markReady")}
-                        </button>
-                      )}
-                      {order.status === "READY" && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => updateOrderStatus(order.id, "Diterima")}
-                          className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
-                        >
-                          {t("seller.markReceived")}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
 
+      {/* TAB 3: VERIFIKASI KTP */}
       {activeTab === "verification" && (
         <form
           onSubmit={handleUploadKtp}
-          className="mt-6 max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+          className="max-w-xl space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-7"
         >
-          <h2 className="font-bold text-[#0B2447] dark:text-amber-400">
-            {t("seller.verificationTitle")}
-          </h2>
-          <p className="text-xs text-slate-600 dark:text-slate-300">
-            {t("seller.verificationDesc")}
-          </p>
+          <div className="border-b border-slate-100 pb-3 dark:border-slate-800">
+            <h2 className="text-base font-bold text-[#0B2447] dark:text-amber-400">
+              {t("seller.verificationTitle")}
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              {t("seller.verificationDesc")}
+            </p>
+          </div>
 
-          <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs dark:bg-slate-800">
+          <div className="flex items-center justify-between rounded-2xl bg-slate-50 px-4 py-3 text-xs dark:bg-slate-800">
             <span className="font-semibold text-slate-700 dark:text-slate-200">
-              {t("seller.verificationStatusLabel")}{" "}
+              {t("seller.verificationStatusLabel")}
             </span>
             <span
-              className={`font-bold ${
+              className={`rounded-full px-3 py-1 font-bold ${
                 verificationStatus === "APPROVED"
-                  ? "text-emerald-600 dark:text-emerald-400"
+                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
                   : verificationStatus === "PENDING"
-                  ? "text-amber-600 dark:text-amber-400"
+                  ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
                   : verificationStatus === "REJECTED"
-                  ? "text-red-600 dark:text-red-400"
-                  : "text-slate-600 dark:text-slate-300"
+                  ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"
+                  : "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200"
               }`}
             >
               {verificationStatus === "APPROVED"
@@ -1030,48 +1510,120 @@ export default function SellerDashboardPage() {
                 ? t("seller.rejectedBadge")
                 : t("seller.unverifiedBadge")}
             </span>
-            {verificationNote && (
-              <p className="mt-1 text-[11px] text-red-600 dark:text-red-300">{verificationNote}</p>
-            )}
           </div>
 
+          {verificationNote && (
+            <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700 dark:border-red-800/60 dark:bg-red-950/50 dark:text-red-300">
+              {verificationNote}
+            </div>
+          )}
+
           {!ktpPreviewUrl && existingEvidenceUrl && (
-            <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
-              <img
-                src={existingEvidenceUrl}
-                alt="Dokumen KTP Terunggah"
-                className="max-h-48 w-full bg-slate-100 object-contain dark:bg-slate-800"
-              />
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                {isEn ? "Submitted KTP Document:" : "Dokumen KTP Terunggah:"}
+              </p>
+              <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700">
+                <img
+                  src={existingEvidenceUrl}
+                  alt="Dokumen KTP Terunggah"
+                  className="max-h-52 w-full bg-slate-100 object-contain dark:bg-slate-800"
+                />
+              </div>
             </div>
           )}
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-200">
+            <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200">
               {t("seller.ktpFileLabel")}
             </label>
             <input
+              ref={ktpInputRef}
               type="file"
-              accept="image/*"
-              required
+              accept="image/png,image/jpeg,image/webp,image/jpg"
               onChange={(e) => handleSelectKtpFile(e.target.files?.[0] ?? null)}
-              className="w-full text-xs text-slate-700 dark:text-slate-200"
+              className="hidden"
             />
-          </div>
 
-          {ktpPreviewUrl && (
-            <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
-              <img
-                src={ktpPreviewUrl}
-                alt="Pratinjau KTP"
-                className="max-h-48 w-full bg-slate-100 object-contain dark:bg-slate-800"
-              />
-            </div>
-          )}
+            {ktpPreviewUrl && ktpFile ? (
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/80">
+                <img
+                  src={ktpPreviewUrl}
+                  alt="Pratinjau KTP"
+                  className="max-h-52 w-full bg-slate-100 object-contain dark:bg-slate-800"
+                />
+                <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-3.5 py-2.5 dark:border-slate-700">
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      {ktpFile.name}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {formatFileSize(ktpFile.size)}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => ktpInputRef.current?.click()}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
+                    >
+                      {isEn ? "Change" : "Ganti"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectKtpFile(null)}
+                      className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-600 dark:border-red-800/60 dark:bg-red-950/50 dark:text-red-300"
+                    >
+                      {isEn ? "Remove" : "Hapus"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => ktpInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    ktpInputRef.current?.click();
+                  }
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverKtp(true);
+                }}
+                onDragLeave={() => setDragOverKtp(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverKtp(false);
+                  handleSelectKtpFile(e.dataTransfer.files?.[0] ?? null);
+                }}
+                className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-6 text-center transition ${
+                  dragOverKtp
+                    ? "border-[#0B2447] bg-[#0B2447]/5 dark:border-amber-400 dark:bg-amber-400/10"
+                    : "border-slate-300 bg-slate-50/70 hover:border-[#0B2447] hover:bg-slate-100/70 dark:border-slate-700 dark:bg-slate-800/50 dark:hover:border-amber-400"
+                }`}
+              >
+                <p className="text-xs font-bold text-[#0B2447] dark:text-amber-400">
+                  {isEn
+                    ? "Choose KTP Photo from Device Storage"
+                    : "Pilih Foto KTP dari Penyimpanan Internal"}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  {isEn
+                    ? "Click to browse or drag & drop (JPG, PNG, WEBP • Max 5 MB)"
+                    : "Klik untuk memilih berkas atau seret foto ke sini (JPG, PNG, WEBP • Maks. 5 MB)"}
+                </p>
+              </div>
+            )}
+          </div>
 
           <button
             type="submit"
             disabled={submittingKtp || !ktpFile}
-            className="rounded-xl bg-[#0B2447] px-5 py-2.5 text-xs font-bold text-amber-400 transition hover:bg-[#103160] disabled:opacity-60 dark:bg-amber-400 dark:text-[#0B2447] dark:hover:bg-amber-300"
+            className="w-full rounded-xl bg-[#0B2447] px-5 py-3 text-xs font-bold text-amber-400 transition hover:bg-[#103160] disabled:opacity-60 dark:bg-amber-400 dark:text-[#0B2447] dark:hover:bg-amber-300"
           >
             {submittingKtp ? t("common.loading") : t("seller.submitKtpBtn")}
           </button>
