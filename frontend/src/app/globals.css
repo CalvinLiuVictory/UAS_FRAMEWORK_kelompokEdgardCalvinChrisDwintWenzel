@@ -22,3 +22,28 @@ body {
   background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
   background-size: 22px 22px;
 }
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100;
+  }
+
+  /* Pastikan warna bintang rating tetap kontras di mode terang maupun gelap */
+  .rating-star-active {
+    color: #f59e0b;
+  }
+
+  .rating-star-inactive {
+    @apply text-slate-300 dark:text-slate-600;
+  }
+}
