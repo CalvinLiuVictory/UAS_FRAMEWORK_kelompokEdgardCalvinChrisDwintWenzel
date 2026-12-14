@@ -273,6 +273,43 @@ interface ProductDetail {
   category_name?: string;
 }
 
+function normalizeProductDetail(payload: unknown): ProductDetail | null {
+  if (!payload || typeof payload !== "object") return null;
+  const root = payload as Record<string, unknown>;
+  const raw =
+    root.product && typeof root.product === "object"
+      ? (root.product as Record<string, unknown>)
+      : root.data && typeof root.data === "object"
+      ? (root.data as Record<string, unknown>)
+      : root;
+
+  if (!raw.id && !raw.ID && !raw.title && !raw.name) return null;
+
+  const sellerObj =
+    raw.seller && typeof raw.seller === "object"
+      ? (raw.seller as Record<string, unknown>)
+      : undefined;
+  const categoryObj =
+    raw.category && typeof raw.category === "object"
+      ? (raw.category as Record<string, unknown>)
+      : undefined;
+
+  return {
+    id: String(raw.id ?? raw.ID ?? ""),
+    title: String(raw.title ?? raw.name ?? raw.Title ?? ""),
+    description: String(raw.description ?? raw.Description ?? ""),
+    price: Number(raw.price ?? raw.Price ?? 0),
+    stock: Number(raw.stock ?? raw.Stock ?? 0),
+    image_url: String(raw.image_url ?? raw.imageUrl ?? raw.ImageURL ?? ""),
+    seller_email: String(
+      raw.seller_email ?? raw.sellerEmail ?? sellerObj?.email ?? ""
+    ),
+    category_name: String(
+      raw.category_name ?? raw.categoryName ?? categoryObj?.name ?? ""
+    ),
+  };
+}
+
 export default function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { t, locale } = useI18n();
@@ -284,7 +321,7 @@ export default function ProductDetailPage() {
   useEffect(() => {
     fetch(`/api/v1/products/${id}`, { credentials: "include" })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => setProduct(data?.product ?? data))
+      .then((data) => setProduct(normalizeProductDetail(data)))
       .catch(() => setProduct(null))
       .finally(() => setLoading(false));
   }, [id]);

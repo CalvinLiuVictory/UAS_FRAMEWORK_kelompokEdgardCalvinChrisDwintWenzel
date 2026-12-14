@@ -382,12 +382,61 @@ interface Product {
   is_promoted?: boolean;
 }
 
+function normalizeProducts(payload: unknown): Product[] {
+  let list: unknown[] = [];
+
+  if (Array.isArray(payload)) {
+    list = payload;
+  } else if (payload && typeof payload === "object") {
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.items)) {
+      list = obj.items;
+    } else if (Array.isArray(obj.products)) {
+      list = obj.products;
+    } else if (Array.isArray(obj.results)) {
+      list = obj.results;
+    } else if (Array.isArray(obj.data)) {
+      list = obj.data;
+    } else if (obj.data && typeof obj.data === "object") {
+      const nested = obj.data as Record<string, unknown>;
+      if (Array.isArray(nested.items)) list = nested.items;
+      else if (Array.isArray(nested.products)) list = nested.products;
+    }
+  }
+
+  return list.map((raw) => {
+    const item = (raw ?? {}) as Record<string, unknown>;
+    const sellerObj =
+      item.seller && typeof item.seller === "object"
+        ? (item.seller as Record<string, unknown>)
+        : undefined;
+
+    return {
+      id: String(item.id ?? item.ID ?? ""),
+      title: String(item.title ?? item.name ?? item.Title ?? ""),
+      price: Number(item.price ?? item.Price ?? 0),
+      stock: Number(item.stock ?? item.Stock ?? 0),
+      image_url: String(item.image_url ?? item.imageUrl ?? item.ImageURL ?? ""),
+      seller_email: String(
+        item.seller_email ?? item.sellerEmail ?? sellerObj?.email ?? ""
+      ),
+      seller_verified: Boolean(
+        item.seller_verified ?? item.sellerVerified ?? item.verified ?? false
+      ),
+      is_promoted: Boolean(
+        item.is_promoted ?? item.isPromoted ?? item.promoted ?? false
+      ),
+    };
+  });
+}
+
 export default function CatalogPage() {
   const { t, locale } = useI18n();
   const [products, setProducts] = useState<Product[]>([]);
   const [query, setQuery] = useState("");
   const [sellerEmail, setSellerEmail] = useState("");
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState("");
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
@@ -395,13 +444,37 @@ export default function CatalogPage() {
     if (query.trim()) params.set("q", query.trim());
     if (sellerEmail.trim()) params.set("seller_email", sellerEmail.trim());
 
+    const qs = params.toString();
+    const url = qs ? `/api/v1/products?${qs}` : "/api/v1/products";
+
     setLoading(true);
-    fetch(`/api/v1/products?${params.toString()}`, { credentials: "include" })
-      .then((res) => (res.ok ? res.json() : []))
-      .then((data) => setProducts(Array.isArray(data) ? data : data.products ?? []))
-      .catch(() => setProducts([]))
+    setErrorMsg("");
+
+    fetch(url, { credentials: "include" })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        return res.json();
+      })
+      .then((data) => {
+        const normalized = normalizeProducts(data);
+        const emailFilter = sellerEmail.trim().toLowerCase();
+        const filtered = emailFilter
+          ? normalized.filter(
+              (p) =>
+                !p.seller_email ||
+                p.seller_email.toLowerCase().includes(emailFilter)
+            )
+          : normalized;
+        setProducts(filtered);
+      })
+      .catch(() => {
+        setProducts([]);
+        setErrorMsg(t("common.errorGeneric"));
+      })
       .finally(() => setLoading(false));
-  }, [query, sellerEmail]);
+  }, [query, sellerEmail, t]);
 
   async function addToCart(productId: string) {
     setNotice("");
@@ -449,6 +522,12 @@ export default function CatalogPage() {
       {notice && (
         <div className="mb-6 rounded-xl bg-amber-50 px-4 py-3 text-sm font-medium text-[#0B2447] ring-1 ring-amber-300 dark:bg-amber-950/50 dark:text-amber-200 dark:ring-amber-500/40">
           {notice}
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="mb-6 rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700 dark:bg-red-950/60 dark:text-red-300">
+          {errorMsg}
         </div>
       )}
 
