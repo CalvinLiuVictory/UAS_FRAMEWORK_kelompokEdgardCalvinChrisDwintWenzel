@@ -29,3 +29,5 @@ export function BrandLogo({ size = "md", variant = "auto" }: BrandLogoProps) {
     </span>
   );
 }
+
+export default BrandLogo;
