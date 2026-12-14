@@ -12,6 +12,8 @@ interface SellerProduct {
   stock: number;
   description: string;
   image_url: string;
+  category_id: string;
+  category_name: string;
   seller_id: string;
   seller_email: string;
 }
@@ -21,10 +23,21 @@ interface CategoryItem {
   name: string;
 }
 
+interface OrderLineItem {
+  title: string;
+  quantity: number;
+  price: number;
+}
+
 interface IncomingOrder {
   id: string;
   total_amount: number;
   payment_method: string;
+  payment_status: string;
+  delivery_method: string;
+  delivery_info: string;
+  buyer_label: string;
+  items: OrderLineItem[];
   status: "PENDING" | "ACCEPTED" | "READY" | "RECEIVED" | "CANCELLED";
 }
 
@@ -35,6 +48,38 @@ function parseNumber(val: unknown, fallback = 0): number {
     if (Number.isFinite(parsed)) return parsed;
   }
   return fallback;
+}
+
+function extractApiError(data: unknown, rawText: string, fallback: string): string {
+  if (data && typeof data === "object") {
+    const obj = data as Record<string, unknown>;
+    if (typeof obj.message === "string" && obj.message.trim()) return obj.message;
+    if (typeof obj.detail === "string" && obj.detail.trim()) return obj.detail;
+    if (typeof obj.error === "string" && obj.error.trim()) return obj.error;
+    if (obj.error && typeof obj.error === "object") {
+      const errObj = obj.error as Record<string, unknown>;
+      if (typeof errObj.message === "string" && errObj.message.trim()) return errObj.message;
+    }
+    if (obj.errors && typeof obj.errors === "object") {
+      const firstVal = Object.values(obj.errors as Record<string, unknown>)[0];
+      if (typeof firstVal === "string" && firstVal.trim()) return firstVal;
+    }
+  }
+  if (rawText && rawText.trim().length > 0 && rawText.trim().length < 220) {
+    return rawText.trim();
+  }
+  return fallback;
+}
+
+async function readResponseError(res: Response, fallback: string): Promise<string> {
+  const rawText = await res.text().catch(() => "");
+  let parsedJson: unknown = null;
+  try {
+    parsedJson = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    parsedJson = null;
+  }
+  return extractApiError(parsedJson, rawText, `${fallback} (HTTP ${res.status})`);
 }
 
 function normalizeSellerProducts(payload: unknown): SellerProduct[] {
@@ -58,6 +103,10 @@ function normalizeSellerProducts(payload: unknown): SellerProduct[] {
       item.seller && typeof item.seller === "object"
         ? (item.seller as Record<string, unknown>)
         : undefined;
+    const catObj =
+      item.category && typeof item.category === "object"
+        ? (item.category as Record<string, unknown>)
+        : undefined;
 
     return {
       id: String(item.id ?? item.ID ?? ""),
@@ -70,6 +119,12 @@ function normalizeSellerProducts(payload: unknown): SellerProduct[] {
       description: String(item.description ?? item.Description ?? ""),
       image_url: String(
         item.imageUrl ?? item.image_url ?? item.ImageURL ?? item.image ?? ""
+      ),
+      category_id: String(
+        item.categoryId ?? item.category_id ?? catObj?.id ?? ""
+      ),
+      category_name: String(
+        item.categoryName ?? item.category_name ?? catObj?.name ?? ""
       ),
       seller_id: String(
         item.sellerId ?? item.seller_id ?? sellerObj?.id ?? ""
@@ -89,6 +144,11 @@ function normalizeCategories(payload: unknown): CategoryItem[] {
     if (Array.isArray(obj.items)) list = obj.items;
     else if (Array.isArray(obj.categories)) list = obj.categories;
     else if (Array.isArray(obj.data)) list = obj.data;
+    else if (obj.data && typeof obj.data === "object") {
+      const nested = obj.data as Record<string, unknown>;
+      if (Array.isArray(nested.items)) list = nested.items;
+      else if (Array.isArray(nested.categories)) list = nested.categories;
+    }
   }
 
   return list
@@ -110,10 +170,66 @@ function normalizeIncomingOrders(payload: unknown): IncomingOrder[] {
     if (Array.isArray(obj.items)) list = obj.items;
     else if (Array.isArray(obj.orders)) list = obj.orders;
     else if (Array.isArray(obj.data)) list = obj.data;
+    else if (obj.data && typeof obj.data === "object") {
+      const nested = obj.data as Record<string, unknown>;
+      if (Array.isArray(nested.items)) list = nested.items;
+      else if (Array.isArray(nested.orders)) list = nested.orders;
+    }
   }
+
+  const allowedStatuses = new Set(["PENDING", "ACCEPTED", "READY", "RECEIVED", "CANCELLED"]);
 
   return list.map((raw) => {
     const o = (raw ?? {}) as Record<string, unknown>;
+    const buyerObj =
+      o.buyer && typeof o.buyer === "object"
+        ? (o.buyer as Record<string, unknown>)
+        : undefined;
+    const hpObj =
+      o.handoverPoint && typeof o.handoverPoint === "object"
+        ? (o.handoverPoint as Record<string, unknown>)
+        : undefined;
+
+    const rawItems = Array.isArray(o.items)
+      ? o.items
+      : Array.isArray(o.orderItems)
+      ? o.orderItems
+      : Array.isArray(o.order_items)
+      ? o.order_items
+      : [];
+
+    const items: OrderLineItem[] = rawItems.map((ri) => {
+      const line = (ri ?? {}) as Record<string, unknown>;
+      const prodObj =
+        line.product && typeof line.product === "object"
+          ? (line.product as Record<string, unknown>)
+          : undefined;
+      return {
+        title: String(line.title ?? line.productTitle ?? prodObj?.title ?? "Produk"),
+        quantity: Math.max(1, parseNumber(line.qty ?? line.quantity, 1)),
+        price: parseNumber(line.priceIdr ?? line.price_idr ?? line.price ?? prodObj?.priceIdr, 0),
+      };
+    });
+
+    const rawStatus = String(o.status ?? "PENDING").toUpperCase();
+    const status = (
+      allowedStatuses.has(rawStatus) ? rawStatus : "PENDING"
+    ) as IncomingOrder["status"];
+
+    const buyerName = String(o.buyerName ?? o.buyer_name ?? buyerObj?.name ?? "").trim();
+    const buyerEmail = String(o.buyerEmail ?? o.buyer_email ?? buyerObj?.email ?? "").trim();
+    const buyerLabel = [buyerName, buyerEmail].filter(Boolean).join(" — ");
+
+    const deliveryMethod = String(o.deliveryMethod ?? o.delivery_method ?? "HANDOVER");
+    const deliveryInfo = String(
+      o.deliveryAddress ??
+        o.delivery_address ??
+        o.handoverPointName ??
+        o.handover_point_name ??
+        hpObj?.name ??
+        ""
+    ).trim();
+
     return {
       id: String(o.id ?? o.ID ?? ""),
       total_amount: parseNumber(
@@ -121,7 +237,12 @@ function normalizeIncomingOrders(payload: unknown): IncomingOrder[] {
         0
       ),
       payment_method: String(o.paymentMethod ?? o.payment_method ?? "COD"),
-      status: String(o.status ?? "PENDING") as IncomingOrder["status"],
+      payment_status: String(o.paymentStatus ?? o.payment_status ?? ""),
+      delivery_method: deliveryMethod,
+      delivery_info: deliveryInfo,
+      buyer_label: buyerLabel,
+      items,
+      status,
     };
   });
 }
@@ -133,6 +254,8 @@ export default function SellerDashboardPage() {
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [orders, setOrders] = useState<IncomingOrder[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
+  const [loadingOrders, setLoadingOrders] = useState(false);
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -151,11 +274,80 @@ export default function SellerDashboardPage() {
   const [editPrice, setEditPrice] = useState("");
   const [editStock, setEditStock] = useState("");
   const [editDescription, setEditDescription] = useState("");
+  const [editCategoryId, setEditCategoryId] = useState("");
+  const [editImageUrl, setEditImageUrl] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // Form KTP
+  // State & Form Verifikasi KTP
+  const [verificationStatus, setVerificationStatus] = useState<string>("");
+  const [verificationNote, setVerificationNote] = useState<string>("");
   const [ktpFile, setKtpFile] = useState<File | null>(null);
+  const [ktpPreviewUrl, setKtpPreviewUrl] = useState<string>("");
   const [submittingKtp, setSubmittingKtp] = useState(false);
+
+  const loadOrders = useCallback(async () => {
+    setLoadingOrders(true);
+    try {
+      const orderEndpoints = [
+        "/api/v1/seller/orders",
+        "/api/v1/orders?role=seller",
+        "/api/v1/orders/incoming",
+        "/api/v1/orders",
+      ];
+
+      for (const endpoint of orderEndpoints) {
+        const res = await fetch(endpoint, { credentials: "include" }).catch(() => null);
+        if (res && res.ok) {
+          const data = await res.json().catch(() => []);
+          const parsed = normalizeIncomingOrders(data);
+          setOrders(parsed);
+          if (parsed.length > 0 || endpoint === "/api/v1/orders") {
+            return;
+          }
+        }
+      }
+    } finally {
+      setLoadingOrders(false);
+    }
+  }, []);
+
+  const loadVerificationStatus = useCallback(async (userObj?: Record<string, unknown>) => {
+    const profileObj =
+      userObj?.sellerProfile && typeof userObj.sellerProfile === "object"
+        ? (userObj.sellerProfile as Record<string, unknown>)
+        : undefined;
+
+    const initialVerified = Boolean(
+      userObj?.isVerified ?? userObj?.sellerVerified ?? profileObj?.isVerified
+    );
+    const initialStatus = String(
+      userObj?.verificationStatus ?? profileObj?.verificationStatus ?? ""
+    ).toUpperCase();
+
+    if (initialVerified) {
+      setVerificationStatus("APPROVED");
+    } else if (initialStatus) {
+      setVerificationStatus(initialStatus);
+    }
+
+    const endpoints = [
+      "/api/v1/seller/verification",
+      "/api/v1/seller/verifications/me",
+      "/api/v1/seller/profile",
+    ];
+    for (const ep of endpoints) {
+      const res = await fetch(ep, { credentials: "include" }).catch(() => null);
+      if (res && res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const obj = (data?.verification ?? data?.data ?? data ?? {}) as Record<string, unknown>;
+        const st = String(obj.status ?? obj.verificationStatus ?? "").toUpperCase();
+        const reason = String(obj.rejectionReason ?? obj.reason ?? obj.notes ?? "");
+        if (st) setVerificationStatus(st);
+        if (reason) setVerificationNote(reason);
+        return;
+      }
+    }
+  }, []);
 
   const loadData = useCallback(async () => {
     setLoadingProducts(true);
@@ -165,6 +357,8 @@ export default function SellerDashboardPage() {
       const userObj = (meData?.user ?? meData ?? {}) as Record<string, unknown>;
       const myId = String(userObj.id ?? userObj.ID ?? "");
       const myEmail = String(userObj.email ?? "").toLowerCase();
+
+      await loadVerificationStatus(userObj);
 
       let loadedProducts: SellerProduct[] = [];
 
@@ -200,28 +394,45 @@ export default function SellerDashboardPage() {
 
       setProducts(loadedProducts);
 
-      const [catRes, ordRes] = await Promise.all([
-        fetch("/api/v1/categories", { credentials: "include" }).catch(() => null),
-        fetch("/api/v1/orders", { credentials: "include" }).catch(() => null),
-      ]);
-
-      if (catRes && catRes.ok) {
-        const catData = await catRes.json().catch(() => []);
-        const normalizedCats = normalizeCategories(catData);
-        setCategories(normalizedCats);
-        if (normalizedCats.length > 0) {
-          setCategoryId((prev) => prev || normalizedCats[0].id);
+      // Muat kategori dari endpoint API atau ekstrak dari produk yang sudah ada
+      const categoryEndpoints = [
+        "/api/v1/categories",
+        "/api/v1/product-categories",
+        "/api/v1/catalog/categories",
+      ];
+      let extractedCats: CategoryItem[] = [];
+      for (const ep of categoryEndpoints) {
+        const catRes = await fetch(ep, { credentials: "include" }).catch(() => null);
+        if (catRes && catRes.ok) {
+          const catData = await catRes.json().catch(() => []);
+          const parsedCats = normalizeCategories(catData);
+          if (parsedCats.length > 0) {
+            extractedCats = parsedCats;
+            break;
+          }
         }
       }
 
-      if (ordRes && ordRes.ok) {
-        const ordData = await ordRes.json().catch(() => []);
-        setOrders(normalizeIncomingOrders(ordData));
+      if (extractedCats.length === 0 && loadedProducts.length > 0) {
+        const map = new Map<string, string>();
+        for (const p of loadedProducts) {
+          if (p.category_id) {
+            map.set(p.category_id, p.category_name || `Kategori #${p.category_id.slice(0, 6)}`);
+          }
+        }
+        extractedCats = Array.from(map.entries()).map(([id, name]) => ({ id, name }));
       }
+
+      setCategories(extractedCats);
+      if (extractedCats.length > 0) {
+        setCategoryId((prev) => prev || extractedCats[0].id);
+      }
+
+      await loadOrders();
     } finally {
       setLoadingProducts(false);
     }
-  }, []);
+  }, [loadOrders, loadVerificationStatus]);
 
   useEffect(() => {
     loadData();
@@ -235,6 +446,8 @@ export default function SellerDashboardPage() {
     setEditPrice(String(prod.price));
     setEditStock(String(prod.stock));
     setEditDescription(prod.description);
+    setEditCategoryId(prod.category_id || categoryId || "");
+    setEditImageUrl(prod.image_url);
   }
 
   function cancelEditing() {
@@ -246,10 +459,10 @@ export default function SellerDashboardPage() {
     setErrorMsg("");
     setSavingEdit(true);
 
-    const numericPrice = Math.max(0, Number(editPrice) || 0);
-    const numericStock = Math.max(0, Number(editStock) || 0);
+    const numericPrice = Math.max(0, Math.round(Number(editPrice) || 0));
+    const numericStock = Math.max(0, Math.round(Number(editStock) || 0));
 
-    const payload = {
+    const payload: Record<string, unknown> = {
       title: editTitle.trim(),
       priceIdr: numericPrice,
       price_idr: numericPrice,
@@ -258,30 +471,50 @@ export default function SellerDashboardPage() {
       description: editDescription.trim(),
     };
 
+    if (editCategoryId) {
+      payload.categoryId = editCategoryId;
+      payload.category_id = editCategoryId;
+    }
+    if (editImageUrl.trim()) {
+      payload.imageUrl = editImageUrl.trim();
+      payload.image_url = editImageUrl.trim();
+    }
+
+    const targets: Array<{ url: string; method: "PATCH" | "PUT" }> = [
+      { url: `/api/v1/seller/products/${encodeURIComponent(productId)}`, method: "PATCH" },
+      { url: `/api/v1/seller/products/${encodeURIComponent(productId)}`, method: "PUT" },
+      { url: `/api/v1/products/${encodeURIComponent(productId)}`, method: "PATCH" },
+      { url: `/api/v1/products/${encodeURIComponent(productId)}`, method: "PUT" },
+    ];
+
     try {
       let lastRes: Response | null = null;
-      for (const method of ["PATCH", "PUT"] as const) {
-        const res = await fetch(`/api/v1/products/${encodeURIComponent(productId)}`, {
-          method,
-          headers: { "Content-Type": "application/json" },
+      for (const target of targets) {
+        const res = await fetch(target.url, {
+          method: target.method,
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
           credentials: "include",
           body: JSON.stringify(payload),
         });
         lastRes = res;
+
         if (res.ok) {
           setNotice(t("seller.productUpdated"));
           setEditingId(null);
           await loadData();
           return;
         }
-        if (res.status !== 405) break;
+
+        if (res.status !== 404 && res.status !== 405) {
+          break;
+        }
       }
 
       if (lastRes) {
-        const errData = await lastRes.json().catch(() => ({}));
-        setErrorMsg(
-          errData.message || errData.error || `${t("common.errorGeneric")} (HTTP ${lastRes.status})`
-        );
+        setErrorMsg(await readResponseError(lastRes, t("common.errorGeneric")));
       }
     } catch {
       setErrorMsg(t("common.errorGeneric"));
@@ -296,49 +529,64 @@ export default function SellerDashboardPage() {
     setErrorMsg("");
     setSubmittingProduct(true);
 
-    const numericPrice = Math.max(0, Number(price) || 0);
-    const numericStock = Math.max(0, Number(stock) || 0);
+    const numericPrice = Math.max(0, Math.round(Number(price) || 0));
+    const numericStock = Math.max(0, Math.round(Number(stock) || 0));
+    const chosenCat = categoryId || categories[0]?.id || products[0]?.category_id || "";
+
+    const payload: Record<string, unknown> = {
+      title: title.trim(),
+      priceIdr: numericPrice,
+      price_idr: numericPrice,
+      price: numericPrice,
+      stock: numericStock,
+      description: description.trim(),
+    };
+
+    if (chosenCat) {
+      payload.categoryId = chosenCat;
+      payload.category_id = chosenCat;
+    }
+
+    if (imageUrl.trim()) {
+      payload.imageUrl = imageUrl.trim();
+      payload.image_url = imageUrl.trim();
+    }
+
+    const createEndpoints = ["/api/v1/seller/products", "/api/v1/products"];
 
     try {
-      const payload: Record<string, unknown> = {
-        title: title.trim(),
-        priceIdr: numericPrice,
-        price_idr: numericPrice,
-        price: numericPrice,
-        stock: numericStock,
-        description: description.trim(),
-      };
+      let lastRes: Response | null = null;
+      for (const endpoint of createEndpoints) {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          credentials: "include",
+          body: JSON.stringify(payload),
+        });
+        lastRes = res;
 
-      if (categoryId) {
-        payload.categoryId = categoryId;
-        payload.category_id = categoryId;
+        if (res.ok) {
+          setNotice(t("seller.productAdded"));
+          setTitle("");
+          setPrice("");
+          setStock("10");
+          setDescription("");
+          setImageUrl("");
+          await loadData();
+          return;
+        }
+
+        if (res.status !== 404 && res.status !== 405) {
+          break;
+        }
       }
 
-      if (imageUrl.trim()) {
-        payload.imageUrl = imageUrl.trim();
-        payload.image_url = imageUrl.trim();
+      if (lastRes) {
+        setErrorMsg(await readResponseError(lastRes, t("common.errorGeneric")));
       }
-
-      const res = await fetch("/api/v1/products", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify(payload),
-      });
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        setErrorMsg(errData.message || errData.error || t("common.errorGeneric"));
-        return;
-      }
-
-      setNotice(t("seller.productAdded"));
-      setTitle("");
-      setPrice("");
-      setStock("10");
-      setDescription("");
-      setImageUrl("");
-      loadData();
     } catch {
       setErrorMsg(t("common.errorGeneric"));
     } finally {
@@ -349,17 +597,67 @@ export default function SellerDashboardPage() {
   async function updateOrderStatus(orderId: string, status: string) {
     setNotice("");
     setErrorMsg("");
-    const res = await fetch(`/api/v1/orders/${orderId}/status`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ status }),
-    });
-    if (res.ok) {
-      loadData();
-    } else {
+    setUpdatingOrderId(orderId);
+
+    const actionSlug =
+      status === "ACCEPTED"
+        ? "accept"
+        : status === "READY"
+        ? "ready"
+        : status === "RECEIVED"
+        ? "complete"
+        : "cancel";
+
+    const attempts: Array<{ url: string; method: "PATCH" | "PUT" | "POST" }> = [
+      { url: `/api/v1/seller/orders/${encodeURIComponent(orderId)}/status`, method: "PATCH" },
+      { url: `/api/v1/seller/orders/${encodeURIComponent(orderId)}/status`, method: "PUT" },
+      { url: `/api/v1/seller/orders/${encodeURIComponent(orderId)}/status`, method: "POST" },
+      { url: `/api/v1/orders/${encodeURIComponent(orderId)}/status`, method: "PATCH" },
+      { url: `/api/v1/orders/${encodeURIComponent(orderId)}/status`, method: "PUT" },
+      { url: `/api/v1/seller/orders/${encodeURIComponent(orderId)}/${actionSlug}`, method: "POST" },
+    ];
+
+    try {
+      let lastRes: Response | null = null;
+      for (const attempt of attempts) {
+        const res = await fetch(attempt.url, {
+          method: attempt.method,
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          credentials: "include",
+          body: JSON.stringify({ status }),
+        });
+        lastRes = res;
+
+        if (res.ok) {
+          setNotice(t("seller.orderStatusUpdated"));
+          await loadOrders();
+          return;
+        }
+
+        if (res.status !== 404 && res.status !== 405) {
+          break;
+        }
+      }
+
+      if (lastRes) {
+        setErrorMsg(await readResponseError(lastRes, t("common.errorGeneric")));
+      }
+    } catch {
       setErrorMsg(t("common.errorGeneric"));
+    } finally {
+      setUpdatingOrderId(null);
     }
+  }
+
+  function handleSelectKtpFile(file: File | null) {
+    setKtpFile(file);
+    if (ktpPreviewUrl) {
+      URL.revokeObjectURL(ktpPreviewUrl);
+    }
+    setKtpPreviewUrl(file ? URL.createObjectURL(file) : "");
   }
 
   async function handleUploadKtp(e: React.FormEvent) {
@@ -368,21 +666,91 @@ export default function SellerDashboardPage() {
     setNotice("");
     setErrorMsg("");
     setSubmittingKtp(true);
+
+    const verificationEndpoints = [
+      "/api/v1/seller/verification",
+      "/api/v1/seller/verifications",
+      "/api/v1/seller/ktp",
+      "/api/v1/verifications",
+    ];
+
     try {
-      const formData = new FormData();
-      formData.append("file", ktpFile);
-      formData.append("ktp", ktpFile);
-      const res = await fetch("/api/v1/seller/verification", {
-        method: "POST",
-        credentials: "include",
-        body: formData,
-      });
-      if (res.ok) {
-        setNotice(t("seller.ktpSubmitted"));
-        setKtpFile(null);
-      } else {
-        setErrorMsg(t("common.errorGeneric"));
+      let lastRes: Response | null = null;
+
+      // 1. Coba unggah langsung sebagai multipart/form-data (mendukung field file, ktp, image)
+      for (const endpoint of verificationEndpoints) {
+        const formData = new FormData();
+        formData.append("file", ktpFile);
+        formData.append("ktp", ktpFile);
+        formData.append("image", ktpFile);
+
+        const res = await fetch(endpoint, {
+          method: "POST",
+          credentials: "include",
+          body: formData,
+        });
+        lastRes = res;
+
+        if (res.ok) {
+          setNotice(t("seller.ktpSubmitted"));
+          setVerificationStatus("PENDING");
+          handleSelectKtpFile(null);
+          return;
+        }
+
+        if (res.status !== 404 && res.status !== 405) {
+          break;
+        }
       }
+
+      // 2. Fallback: jika backend memakai upload terpisah lalu JSON { ktpImageUrl }
+      if (lastRes && (lastRes.status === 400 || lastRes.status === 415)) {
+        const uploadForm = new FormData();
+        uploadForm.append("file", ktpFile);
+        uploadForm.append("image", ktpFile);
+
+        const uploadRes = await fetch("/api/v1/uploads", {
+          method: "POST",
+          credentials: "include",
+          body: uploadForm,
+        }).catch(() => null);
+
+        if (uploadRes && uploadRes.ok) {
+          const uploadData = await uploadRes.json().catch(() => ({}));
+          const uploadedUrl = String(
+            uploadData.url ?? uploadData.fileUrl ?? uploadData.path ?? uploadData.data?.url ?? ""
+          );
+
+          if (uploadedUrl) {
+            for (const endpoint of verificationEndpoints) {
+              const jsonRes = await fetch(endpoint, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "include",
+                body: JSON.stringify({
+                  ktpImageUrl: uploadedUrl,
+                  ktp_image_url: uploadedUrl,
+                  fileUrl: uploadedUrl,
+                }),
+              });
+              lastRes = jsonRes;
+              if (jsonRes.ok) {
+                setNotice(t("seller.ktpSubmitted"));
+                setVerificationStatus("PENDING");
+                handleSelectKtpFile(null);
+                return;
+              }
+              if (jsonRes.status !== 404 && jsonRes.status !== 405) break;
+            }
+          }
+        }
+      }
+
+      if (lastRes) {
+        setErrorMsg(await readResponseError(lastRes, t("common.errorGeneric")));
+      }
+    } catch {
+      setErrorMsg(t("common.errorGeneric"));
     } finally {
       setSubmittingKtp(false);
     }
@@ -397,7 +765,10 @@ export default function SellerDashboardPage() {
       <div className="mt-6 flex flex-wrap gap-2">
         <button
           type="button"
-          onClick={() => setActiveTab("products")}
+          onClick={() => {
+            setActiveTab("products");
+            setErrorMsg("");
+          }}
           className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
             activeTab === "products"
               ? "bg-[#0B2447] text-amber-400 dark:bg-amber-400 dark:text-[#0B2447]"
@@ -408,18 +779,25 @@ export default function SellerDashboardPage() {
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab("orders")}
+          onClick={() => {
+            setActiveTab("orders");
+            setErrorMsg("");
+            loadOrders();
+          }}
           className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
             activeTab === "orders"
               ? "bg-[#0B2447] text-amber-400 dark:bg-amber-400 dark:text-[#0B2447]"
               : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
           }`}
         >
-          {t("seller.tabOrders")}
+          {t("seller.tabOrders")} ({orders.length})
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab("verification")}
+          onClick={() => {
+            setActiveTab("verification");
+            setErrorMsg("");
+          }}
           className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
             activeTab === "verification"
               ? "bg-[#0B2447] text-amber-400 dark:bg-amber-400 dark:text-[#0B2447]"
@@ -701,13 +1079,16 @@ export default function SellerDashboardPage() {
             {t("seller.incomingOrdersTitle")}
           </h2>
 
-          {orders.length === 0 ? (
+          {loadingOrders ? (
+            <p className="text-sm text-slate-500 dark:text-slate-400">{t("common.loading")}</p>
+          ) : orders.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
               {t("seller.noOrdersYet")}
             </div>
           ) : (
             orders.map((order) => {
               const statusKey = `order.status.${order.status}` as TranslationKey;
+              const isBusy = updatingOrderId === order.id;
               return (
                 <div
                   key={order.id}
@@ -721,29 +1102,68 @@ export default function SellerDashboardPage() {
                       {t(statusKey)}
                     </span>
                   </div>
-                  <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
-                    {t("orders.paymentLabel")}: {order.payment_method} —{" "}
-                    <strong>{formatCurrencyIdr(order.total_amount, locale)}</strong>
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-2">
+
+                  <div className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
+                    <p>
+                      {t("orders.paymentLabel")}: <strong>{order.payment_method}</strong>
+                      {order.payment_status ? ` (${order.payment_status})` : ""} —{" "}
+                      <strong>{formatCurrencyIdr(order.total_amount, locale)}</strong>
+                    </p>
+                    {order.buyer_label && (
+                      <p>
+                        {t("seller.buyerLabel")}: <strong>{order.buyer_label}</strong>
+                      </p>
+                    )}
+                    {order.delivery_info && (
+                      <p>
+                        {t("seller.deliveryLabel")} ({order.delivery_method}):{" "}
+                        <span>{order.delivery_info}</span>
+                      </p>
+                    )}
+                  </div>
+
+                  {order.items.length > 0 && (
+                    <div className="mt-3 rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
+                      <p className="mb-1 font-semibold text-slate-700 dark:text-slate-200">
+                        {t("seller.orderItemsLabel")}:
+                      </p>
+                      <ul className="space-y-1 text-slate-600 dark:text-slate-300">
+                        {order.items.map((item, idx) => (
+                          <li key={idx} className="flex justify-between">
+                            <span>
+                              {item.title} × {item.quantity}
+                            </span>
+                            {item.price > 0 && (
+                              <span>{formatCurrencyIdr(item.price * item.quantity, locale)}</span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="mt-4 flex flex-wrap gap-2">
                     <button
                       type="button"
+                      disabled={isBusy}
                       onClick={() => updateOrderStatus(order.id, "ACCEPTED")}
-                      className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-[#0B2447] hover:bg-amber-300"
+                      className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-[#0B2447] hover:bg-amber-300 disabled:opacity-50"
                     >
                       {t("seller.acceptOrder")}
                     </button>
                     <button
                       type="button"
+                      disabled={isBusy}
                       onClick={() => updateOrderStatus(order.id, "READY")}
-                      className="rounded-lg bg-[#0B2447] px-3 py-1.5 text-xs font-bold text-amber-400 hover:bg-[#103160]"
+                      className="rounded-lg bg-[#0B2447] px-3 py-1.5 text-xs font-bold text-amber-400 hover:bg-[#103160] disabled:opacity-50"
                     >
                       {t("seller.markReady")}
                     </button>
                     <button
                       type="button"
+                      disabled={isBusy}
                       onClick={() => updateOrderStatus(order.id, "RECEIVED")}
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                     >
                       {t("seller.markReceived")}
                     </button>
@@ -766,6 +1186,35 @@ export default function SellerDashboardPage() {
           <p className="text-xs text-slate-600 dark:text-slate-300">
             {t("seller.verificationDesc")}
           </p>
+
+          <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs dark:bg-slate-800">
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              {t("seller.verificationStatusLabel")}{" "}
+            </span>
+            <span
+              className={`font-bold ${
+                verificationStatus === "APPROVED" || verificationStatus === "VERIFIED"
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : verificationStatus === "PENDING"
+                  ? "text-amber-600 dark:text-amber-400"
+                  : verificationStatus === "REJECTED"
+                  ? "text-red-600 dark:text-red-400"
+                  : "text-slate-600 dark:text-slate-300"
+              }`}
+            >
+              {verificationStatus === "APPROVED" || verificationStatus === "VERIFIED"
+                ? t("seller.verifiedBadge")
+                : verificationStatus === "PENDING"
+                ? t("seller.pendingBadge")
+                : verificationStatus === "REJECTED"
+                ? t("seller.rejectedBadge")
+                : t("seller.unverifiedBadge")}
+            </span>
+            {verificationNote && (
+              <p className="mt-1 text-[11px] text-red-600 dark:text-red-300">{verificationNote}</p>
+            )}
+          </div>
+
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-200">
               {t("seller.ktpFileLabel")}
@@ -774,13 +1223,24 @@ export default function SellerDashboardPage() {
               type="file"
               accept="image/*"
               required
-              onChange={(e) => setKtpFile(e.target.files?.[0] ?? null)}
+              onChange={(e) => handleSelectKtpFile(e.target.files?.[0] ?? null)}
               className="w-full text-xs text-slate-700 dark:text-slate-200"
             />
           </div>
+
+          {ktpPreviewUrl && (
+            <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
+              <img
+                src={ktpPreviewUrl}
+                alt="Pratinjau KTP"
+                className="max-h-48 w-full object-contain bg-slate-100 dark:bg-slate-800"
+              />
+            </div>
+          )}
+
           <button
             type="submit"
-            disabled={submittingKtp}
+            disabled={submittingKtp || !ktpFile}
             className="rounded-xl bg-[#0B2447] px-5 py-2.5 text-xs font-bold text-amber-400 transition hover:bg-[#103160] disabled:opacity-60 dark:bg-amber-400 dark:text-[#0B2447] dark:hover:bg-amber-300"
           >
             {submittingKtp ? t("common.loading") : t("seller.submitKtpBtn")}
