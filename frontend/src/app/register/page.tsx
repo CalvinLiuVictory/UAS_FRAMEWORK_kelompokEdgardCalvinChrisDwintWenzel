@@ -9,9 +9,9 @@ import { BrandLogo } from "@/components/BrandLogo";
 function extractAuthError(data: unknown, fallback: string): string {
   if (!data || typeof data !== "object") return fallback;
   const obj = data as Record<string, unknown>;
+  if (typeof obj.error === "string" && obj.error) return obj.error;
   if (typeof obj.message === "string" && obj.message) return obj.message;
   if (typeof obj.detail === "string" && obj.detail) return obj.detail;
-  if (typeof obj.error === "string" && obj.error) return obj.error;
   if (obj.error && typeof obj.error === "object") {
     const errObj = obj.error as Record<string, unknown>;
     if (typeof errObj.message === "string" && errObj.message) return errObj.message;
@@ -20,13 +20,16 @@ function extractAuthError(data: unknown, fallback: string): string {
 }
 
 export default function RegisterPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const router = useRouter();
+  const isEn = locale === "en";
+
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState<"buyer" | "seller">("buyer");
+  const [privacyAgreed, setPrivacyAgreed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -42,6 +45,15 @@ export default function RegisterPage() {
     setError("");
     setSuccess("");
 
+    if (name.trim().length < 2) {
+      setError(
+        isEn
+          ? "Please enter your full name (minimum 2 characters)."
+          : "Nama lengkap wajib diisi minimal 2 karakter."
+      );
+      return;
+    }
+
     if (role === "seller" && !normalizedEmail.endsWith("@kampus.ac.id")) {
       setError(t("auth.sellerEmailError"));
       return;
@@ -52,17 +64,44 @@ export default function RegisterPage() {
       return;
     }
 
+    if (!privacyAgreed) {
+      setError(
+        isEn
+          ? "You must agree to the privacy policy before registering."
+          : "Anda wajib menyetujui kebijakan privasi sebelum mendaftar."
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await fetch("/api/v1/auth/register", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
         credentials: "include",
         body: JSON.stringify({
           name: name.trim(),
           email: normalizedEmail,
           password,
           role,
+          privacy_consent: true,
+          privacyConsent: true,
+          agreed_privacy: true,
+          agreedPrivacy: true,
+          privacy_agreed: true,
+          privacyAgreed: true,
+          privacy_accepted: true,
+          privacyAccepted: true,
+          accept_privacy: true,
+          agree_privacy: true,
+          privacy_policy: true,
+          terms_accepted: true,
+          consent: true,
+          agreed: true,
+          persetujuan_privasi: true,
         }),
       });
 
@@ -74,13 +113,15 @@ export default function RegisterPage() {
       }
 
       const token =
-        data?.verificationToken ??
+        data?.verify_token ??
+        data?.verifyToken ??
         data?.verification_token ??
+        data?.verificationToken ??
         data?.token ??
-        (data?.data as Record<string, unknown> | undefined)?.verificationToken;
+        (data?.data as Record<string, unknown> | undefined)?.verify_token;
 
       if (typeof token === "string" && token.trim() !== "") {
-        await fetch(`/api/v1/auth/verify?token=${encodeURIComponent(token)}`, {
+        await fetch(`/api/v1/auth/verify?token=${encodeURIComponent(token.trim())}`, {
           credentials: "include",
         }).catch(() => null);
       }
@@ -186,6 +227,7 @@ export default function RegisterPage() {
             <input
               type="text"
               required
+              minLength={2}
               autoComplete="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -244,6 +286,24 @@ export default function RegisterPage() {
               </button>
             </div>
           </div>
+
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-300">
+            <input
+              type="checkbox"
+              required
+              checked={privacyAgreed}
+              onChange={(e) => {
+                setPrivacyAgreed(e.target.checked);
+                if (e.target.checked) setError("");
+              }}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#0B2447] dark:accent-amber-400"
+            />
+            <span className="leading-relaxed">
+              {isEn
+                ? "I agree to the Privacy Policy and Terms of Use of the Beli-o campus marketplace."
+                : "Saya menyetujui Kebijakan Privasi dan Ketentuan Penggunaan ekosistem marketplace kampus Beli-o."}
+            </span>
+          </label>
 
           <button
             type="submit"
