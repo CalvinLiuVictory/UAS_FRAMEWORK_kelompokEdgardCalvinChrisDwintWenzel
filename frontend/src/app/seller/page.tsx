@@ -5,6 +5,16 @@ import { useI18n } from "@/components/I18nProvider";
 import { formatCurrencyIdr } from "@/lib/i18n";
 import { TranslationKey } from "@/lib/keys";
 
+const DEFAULT_CATEGORIES = [
+  "Buku & Modul Kuliah",
+  "Elektronik & Gadget",
+  "Alat Tulis & Perlengkapan Kuliah",
+  "Makanan & Minuman",
+  "Fashion & Aksesoris",
+  "Perlengkapan Kos & Rumah Tangga",
+  "Jasa & Lainnya",
+];
+
 interface SellerProduct {
   id: string;
   title: string;
@@ -12,15 +22,9 @@ interface SellerProduct {
   stock: number;
   description: string;
   image_url: string;
-  category_id: string;
-  category_name: string;
+  category: string;
   seller_id: string;
   seller_email: string;
-}
-
-interface CategoryItem {
-  id: string;
-  name: string;
 }
 
 interface OrderLineItem {
@@ -39,9 +43,8 @@ interface IncomingOrder {
   buyer_label: string;
   items: OrderLineItem[];
   status: "PENDING" | "ACCEPTED" | "READY" | "RECEIVED" | "CANCELLED";
+  raw_status: string;
 }
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function parseNumber(val: unknown, fallback = 0): number {
   if (typeof val === "number" && Number.isFinite(val)) return val;
@@ -55,17 +58,9 @@ function parseNumber(val: unknown, fallback = 0): number {
 function extractApiError(data: unknown, rawText: string, fallback: string): string {
   if (data && typeof data === "object") {
     const obj = data as Record<string, unknown>;
+    if (typeof obj.error === "string" && obj.error.trim()) return obj.error;
     if (typeof obj.message === "string" && obj.message.trim()) return obj.message;
     if (typeof obj.detail === "string" && obj.detail.trim()) return obj.detail;
-    if (typeof obj.error === "string" && obj.error.trim()) return obj.error;
-    if (obj.error && typeof obj.error === "object") {
-      const errObj = obj.error as Record<string, unknown>;
-      if (typeof errObj.message === "string" && errObj.message.trim()) return errObj.message;
-    }
-    if (obj.errors && typeof obj.errors === "object") {
-      const firstVal = Object.values(obj.errors as Record<string, unknown>)[0];
-      if (typeof firstVal === "string" && firstVal.trim()) return firstVal;
-    }
   }
   if (rawText && rawText.trim().length > 0 && rawText.trim().length < 220) {
     return rawText.trim();
@@ -88,87 +83,11 @@ function extractList(payload: unknown): unknown[] {
   if (Array.isArray(payload)) return payload;
   if (payload && typeof payload === "object") {
     const obj = payload as Record<string, unknown>;
-    for (const key of ["items", "products", "categories", "orders", "data", "results", "list", "records", "rows"]) {
+    for (const key of ["items", "products", "orders", "data"]) {
       if (Array.isArray(obj[key])) return obj[key] as unknown[];
-    }
-    if (obj.data && typeof obj.data === "object") {
-      const nested = obj.data as Record<string, unknown>;
-      for (const key of ["items", "products", "categories", "orders", "list", "records", "rows"]) {
-        if (Array.isArray(nested[key])) return nested[key] as unknown[];
-      }
     }
   }
   return [];
-}
-
-function deepFindCategoryId(obj: unknown, depth = 0): string {
-  if (!obj || typeof obj !== "object" || depth > 4) return "";
-  const rec = obj as Record<string, unknown>;
-
-  for (const key of ["category_id", "categoryId", "categoryID", "CategoryID", "CategoryId"]) {
-    const val = rec[key];
-    if (typeof val === "string" && val.trim() !== "") {
-      return val.trim();
-    }
-  }
-
-  if (rec.category && typeof rec.category === "object") {
-    const cat = rec.category as Record<string, unknown>;
-    const cid = cat.id ?? cat.ID ?? cat.category_id ?? cat.categoryId;
-    if (typeof cid === "string" && cid.trim() !== "") {
-      return cid.trim();
-    }
-  }
-
-  for (const val of Object.values(rec)) {
-    if (val && typeof val === "object" && !Array.isArray(val)) {
-      const found = deepFindCategoryId(val, depth + 1);
-      if (found) return found;
-    }
-  }
-
-  return "";
-}
-
-function deepExtractCategories(payload: unknown, depth = 0): CategoryItem[] {
-  if (!payload || depth > 4) return [];
-  const results: CategoryItem[] = [];
-
-  if (Array.isArray(payload)) {
-    for (const entry of payload) {
-      if (entry && typeof entry === "object") {
-        const rec = entry as Record<string, unknown>;
-        const id = String(
-          rec.id ?? rec.ID ?? rec.category_id ?? rec.categoryId ?? rec.categoryID ?? ""
-        ).trim();
-        const name = String(rec.name ?? rec.title ?? rec.label ?? rec.Name ?? "").trim();
-        if (id && name) {
-          results.push({ id, name });
-        }
-      }
-    }
-    return results;
-  }
-
-  if (typeof payload === "object") {
-    const obj = payload as Record<string, unknown>;
-
-    // Tangani format map { "<uuid>": "Nama Kategori" }
-    const entries = Object.entries(obj);
-    const uuidEntries = entries.filter(
-      ([k, v]) => UUID_REGEX.test(k) && typeof v === "string" && v.trim() !== ""
-    );
-    if (uuidEntries.length > 0) {
-      return uuidEntries.map(([id, name]) => ({ id, name: String(name).trim() }));
-    }
-
-    for (const val of Object.values(obj)) {
-      const found = deepExtractCategories(val, depth + 1);
-      if (found.length > 0) return found;
-    }
-  }
-
-  return results;
 }
 
 function normalizeSellerProducts(payload: unknown): SellerProduct[] {
@@ -180,43 +99,65 @@ function normalizeSellerProducts(payload: unknown): SellerProduct[] {
       item.seller && typeof item.seller === "object"
         ? (item.seller as Record<string, unknown>)
         : undefined;
-    const catObj =
-      item.category && typeof item.category === "object"
-        ? (item.category as Record<string, unknown>)
-        : undefined;
-
-    const categoryId = deepFindCategoryId(item);
-
-    const categoryName = String(
-      item.categoryName ??
-        item.category_name ??
-        catObj?.name ??
-        catObj?.Name ??
-        (typeof item.category === "string" ? item.category : "")
-    ).trim();
 
     return {
-      id: String(item.id ?? item.ID ?? item.productID ?? item.productId ?? ""),
-      title: String(item.title ?? item.name ?? item.Title ?? ""),
-      price: parseNumber(
-        item.priceIdr ?? item.price_idr ?? item.price ?? item.PriceIdr ?? item.Price,
-        0
-      ),
-      stock: parseNumber(item.stock ?? item.Stock ?? item.availableStock, 0),
-      description: String(item.description ?? item.Description ?? ""),
-      image_url: String(
-        item.imageUrl ?? item.image_url ?? item.ImageURL ?? item.image ?? ""
-      ),
-      category_id: categoryId,
-      category_name: categoryName,
-      seller_id: String(
-        item.sellerID ?? item.sellerId ?? item.seller_id ?? sellerObj?.id ?? ""
-      ),
-      seller_email: String(
-        item.sellerEmail ?? item.seller_email ?? sellerObj?.email ?? ""
-      ),
+      id: String(item.id ?? item.ID ?? ""),
+      title: String(item.title ?? item.name ?? ""),
+      price: parseNumber(item.price_idr ?? item.priceIdr ?? item.price, 0),
+      stock: parseNumber(item.stock ?? item.Stock, 0),
+      description: String(item.description ?? ""),
+      image_url: String(item.image_url ?? item.imageUrl ?? ""),
+      category: String(
+        typeof item.category === "string"
+          ? item.category
+          : item.category_name ?? item.categoryName ?? ""
+      ).trim(),
+      seller_id: String(item.seller_id ?? item.sellerId ?? sellerObj?.id ?? ""),
+      seller_email: String(item.seller_email ?? item.sellerEmail ?? sellerObj?.email ?? ""),
     };
   });
+}
+
+function normalizeOrderStatus(raw: string): IncomingOrder["status"] {
+  const norm = raw.trim().toLowerCase();
+  if (
+    norm === "accepted" ||
+    norm === "diterima" ||
+    norm === "diproses" ||
+    norm === "dikonfirmasi" ||
+    norm === "diterima penjual" ||
+    norm === "sedang diproses" ||
+    norm === "confirmed" ||
+    norm === "processing"
+  ) {
+    return "ACCEPTED";
+  }
+  if (
+    norm === "ready" ||
+    norm === "siap" ||
+    norm === "siap diambil" ||
+    norm === "siap diambil / diantar" ||
+    norm === "siap diserahkan" ||
+    norm === "dikirim" ||
+    norm === "ready_for_pickup" ||
+    norm === "shipped"
+  ) {
+    return "READY";
+  }
+  if (
+    norm === "received" ||
+    norm === "selesai" ||
+    norm === "diterima pembeli" ||
+    norm === "terkirim" ||
+    norm === "completed" ||
+    norm === "delivered"
+  ) {
+    return "RECEIVED";
+  }
+  if (norm === "cancelled" || norm === "canceled" || norm === "dibatalkan") {
+    return "CANCELLED";
+  }
+  return "PENDING";
 }
 
 function normalizeIncomingOrders(payload: unknown): IncomingOrder[] {
@@ -229,105 +170,72 @@ function normalizeIncomingOrders(payload: unknown): IncomingOrder[] {
         ? (o.buyer as Record<string, unknown>)
         : undefined;
     const hpObj =
-      o.handoverPoint && typeof o.handoverPoint === "object"
-        ? (o.handoverPoint as Record<string, unknown>)
+      o.handover_point && typeof o.handover_point === "object"
+        ? (o.handover_point as Record<string, unknown>)
         : undefined;
 
     const rawItems = Array.isArray(o.items)
       ? o.items
-      : Array.isArray(o.orderItems)
-      ? o.orderItems
       : Array.isArray(o.order_items)
       ? o.order_items
       : [];
 
     const items: OrderLineItem[] = rawItems.map((ri) => {
       const line = (ri ?? {}) as Record<string, unknown>;
-      const prodObj =
-        line.product && typeof line.product === "object"
-          ? (line.product as Record<string, unknown>)
-          : undefined;
       return {
-        title: String(
-          line.title ??
-            line.productTitle ??
-            line.product_title ??
-            line.name ??
-            prodObj?.title ??
-            prodObj?.name ??
-            "Produk"
-        ),
-        quantity: Math.max(1, parseNumber(line.qty ?? line.quantity, 1)),
-        price: parseNumber(
-          line.priceIdr ?? line.price_idr ?? line.unitPriceIdr ?? line.price ?? prodObj?.priceIdr,
-          0
-        ),
+        title: String(line.title ?? line.product_title ?? line.name ?? "Produk"),
+        quantity: Math.max(1, parseNumber(line.quantity ?? line.qty, 1)),
+        price: parseNumber(line.price_idr ?? line.priceIdr ?? line.price, 0),
       };
     });
 
-    const rawStatus = String(o.status ?? "PENDING").toUpperCase();
-    let status: IncomingOrder["status"] = "PENDING";
-    if (
-      rawStatus === "ACCEPTED" ||
-      rawStatus === "CONFIRMED" ||
-      rawStatus === "PROCESSING" ||
-      rawStatus === "PROCESSED" ||
-      rawStatus === "APPROVED"
-    ) {
-      status = "ACCEPTED";
-    } else if (
-      rawStatus === "READY" ||
-      rawStatus === "READY_FOR_PICKUP" ||
-      rawStatus === "SHIPPED"
-    ) {
-      status = "READY";
-    } else if (
-      rawStatus === "RECEIVED" ||
-      rawStatus === "COMPLETED" ||
-      rawStatus === "DELIVERED" ||
-      rawStatus === "DONE"
-    ) {
-      status = "RECEIVED";
-    } else if (rawStatus === "CANCELLED" || rawStatus === "CANCELED") {
-      status = "CANCELLED";
-    }
-
-    const buyerName = String(o.buyerName ?? o.buyer_name ?? buyerObj?.name ?? "").trim();
-    const buyerEmail = String(o.buyerEmail ?? o.buyer_email ?? buyerObj?.email ?? "").trim();
+    const rawStatus = String(o.status ?? "Menunggu");
+    const buyerName = String(o.buyer_name ?? o.buyerName ?? buyerObj?.name ?? "").trim();
+    const buyerEmail = String(o.buyer_email ?? o.buyerEmail ?? buyerObj?.email ?? "").trim();
     const buyerLabel = [buyerName, buyerEmail].filter(Boolean).join(" — ");
 
-    const deliveryMethod = String(o.deliveryMethod ?? o.delivery_method ?? "HANDOVER");
+    const deliveryMethod = String(o.delivery_method ?? o.deliveryMethod ?? "HANDOVER");
     const deliveryInfo = String(
-      o.deliveryAddress ??
-        o.delivery_address ??
-        o.handoverPointName ??
+      o.delivery_address ??
+        o.deliveryAddress ??
+        o.handover_point_label ??
         o.handover_point_name ??
+        hpObj?.label ??
         hpObj?.name ??
         ""
     ).trim();
 
     return {
-      id: String(o.id ?? o.ID ?? o.orderID ?? o.orderId ?? ""),
+      id: String(o.id ?? o.ID ?? ""),
       total_amount: parseNumber(
-        o.totalIdr ?? o.total_idr ?? o.totalAmount ?? o.total_amount ?? o.total,
+        o.total_idr ?? o.totalIdr ?? o.total_amount ?? o.totalAmount ?? o.total,
         0
       ),
-      payment_method: String(o.paymentMethod ?? o.payment_method ?? "COD"),
-      payment_status: String(o.paymentStatus ?? o.payment_status ?? ""),
+      payment_method: String(o.payment_method ?? o.paymentMethod ?? "COD"),
+      payment_status: String(o.payment_status ?? o.paymentStatus ?? ""),
       delivery_method: deliveryMethod,
       delivery_info: deliveryInfo,
       buyer_label: buyerLabel,
       items,
-      status,
+      status: normalizeOrderStatus(rawStatus),
+      raw_status: rawStatus,
     };
   });
+}
+
+function normalizeVerificationState(rawStatus: string): "APPROVED" | "PENDING" | "REJECTED" | "" {
+  const norm = rawStatus.trim().toLowerCase();
+  if (norm === "disetujui" || norm === "approved" || norm === "verified") return "APPROVED";
+  if (norm === "menunggu" || norm === "pending") return "PENDING";
+  if (norm === "ditolak" || norm === "rejected") return "REJECTED";
+  return "";
 }
 
 export default function SellerDashboardPage() {
   const { t, locale } = useI18n();
   const [activeTab, setActiveTab] = useState<"products" | "orders" | "verification">("products");
   const [products, setProducts] = useState<SellerProduct[]>([]);
-  const [categories, setCategories] = useState<CategoryItem[]>([]);
+  const [categories, setCategories] = useState<string[]>(DEFAULT_CATEGORIES);
   const [orders, setOrders] = useState<IncomingOrder[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [loadingOrders, setLoadingOrders] = useState(false);
@@ -337,26 +245,27 @@ export default function SellerDashboardPage() {
 
   // Form tambah produk
   const [title, setTitle] = useState("");
-  const [categoryId, setCategoryId] = useState("");
+  const [category, setCategory] = useState(DEFAULT_CATEGORIES[0]);
   const [price, setPrice] = useState("");
   const [stock, setStock] = useState("10");
   const [description, setDescription] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [submittingProduct, setSubmittingProduct] = useState(false);
 
-  // State edit harga & stok produk
+  // State edit produk
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
+  const [editCategory, setEditCategory] = useState(DEFAULT_CATEGORIES[0]);
   const [editPrice, setEditPrice] = useState("");
   const [editStock, setEditStock] = useState("");
   const [editDescription, setEditDescription] = useState("");
-  const [editCategoryId, setEditCategoryId] = useState("");
   const [editImageUrl, setEditImageUrl] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
 
   // State & Form Verifikasi KTP
-  const [verificationStatus, setVerificationStatus] = useState<string>("");
+  const [verificationStatus, setVerificationStatus] = useState<"APPROVED" | "PENDING" | "REJECTED" | "">("");
   const [verificationNote, setVerificationNote] = useState<string>("");
+  const [existingEvidenceUrl, setExistingEvidenceUrl] = useState<string>("");
   const [ktpFile, setKtpFile] = useState<File | null>(null);
   const [ktpPreviewUrl, setKtpPreviewUrl] = useState<string>("");
   const [submittingKtp, setSubmittingKtp] = useState(false);
@@ -364,67 +273,30 @@ export default function SellerDashboardPage() {
   const loadOrders = useCallback(async () => {
     setLoadingOrders(true);
     try {
-      const orderEndpoints = [
-        "/api/v1/seller/orders",
-        "/api/v1/orders?role=seller",
-        "/api/v1/orders/incoming",
-        "/api/v1/orders",
-      ];
-
-      for (const endpoint of orderEndpoints) {
-        const res = await fetch(endpoint, { credentials: "include" }).catch(() => null);
-        if (res && res.ok) {
-          const data = await res.json().catch(() => []);
-          const parsed = normalizeIncomingOrders(data);
-          setOrders(parsed);
-          if (parsed.length > 0 || endpoint === "/api/v1/orders") {
-            return;
-          }
-        }
+      const res = await fetch("/api/v1/seller/orders", { credentials: "include" }).catch(() => null);
+      if (res && res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setOrders(normalizeIncomingOrders(data));
       }
     } finally {
       setLoadingOrders(false);
     }
   }, []);
 
-  const loadVerificationStatus = useCallback(async (userObj?: Record<string, unknown>) => {
-    const profileObj =
-      userObj?.sellerProfile && typeof userObj.sellerProfile === "object"
-        ? (userObj.sellerProfile as Record<string, unknown>)
-        : undefined;
-
-    const initialVerified = Boolean(
-      userObj?.isVerified ??
-        userObj?.ktpVerified ??
-        userObj?.ktp_verified ??
-        userObj?.sellerVerified ??
-        profileObj?.isVerified
+  const loadVerificationStatus = useCallback(async () => {
+    const res = await fetch("/api/v1/seller/verification", { credentials: "include" }).catch(
+      () => null
     );
-    const initialStatus = String(
-      userObj?.verificationStatus ?? profileObj?.verificationStatus ?? ""
-    ).toUpperCase();
-
-    if (initialVerified) {
-      setVerificationStatus("APPROVED");
-    } else if (initialStatus) {
-      setVerificationStatus(initialStatus);
-    }
-
-    const endpoints = [
-      "/api/v1/seller/verification",
-      "/api/v1/seller/verifications/me",
-      "/api/v1/seller/profile",
-    ];
-    for (const ep of endpoints) {
-      const res = await fetch(ep, { credentials: "include" }).catch(() => null);
-      if (res && res.ok) {
-        const data = await res.json().catch(() => ({}));
-        const obj = (data?.verification ?? data?.data ?? data ?? {}) as Record<string, unknown>;
-        const st = String(obj.status ?? obj.verificationStatus ?? "").toUpperCase();
-        const reason = String(obj.rejectionReason ?? obj.reason ?? obj.notes ?? "");
+    if (res && res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const ver = data?.verification as Record<string, unknown> | null | undefined;
+      if (ver && typeof ver === "object") {
+        const st = normalizeVerificationState(String(ver.status ?? ver.Status ?? ""));
+        const reason = String(ver.reject_reason ?? ver.RejectReason ?? "").trim();
+        const evidence = String(ver.evidence_url ?? ver.EvidenceUrl ?? "").trim();
         if (st) setVerificationStatus(st);
-        if (reason) setVerificationNote(reason);
-        return;
+        setVerificationNote(reason);
+        setExistingEvidenceUrl(evidence);
       }
     }
   }, []);
@@ -438,127 +310,46 @@ export default function SellerDashboardPage() {
       const myId = String(userObj.id ?? userObj.ID ?? "");
       const myEmail = String(userObj.email ?? "").toLowerCase();
 
-      await loadVerificationStatus(userObj);
+      await loadVerificationStatus();
 
       let loadedProducts: SellerProduct[] = [];
-
       const sellerProdRes = await fetch("/api/v1/seller/products", {
         credentials: "include",
       }).catch(() => null);
 
       if (sellerProdRes && sellerProdRes.ok) {
-        const sellerProdData = await sellerProdRes.json().catch(() => []);
+        const sellerProdData = await sellerProdRes.json().catch(() => ({}));
         loadedProducts = normalizeSellerProducts(sellerProdData);
       }
 
-      const allProdRes = await fetch("/api/v1/products", { credentials: "include" }).catch(
-        () => null
-      );
-      let catalogProducts: SellerProduct[] = [];
-      if (allProdRes && allProdRes.ok) {
-        const allProdData = await allProdRes.json().catch(() => []);
-        catalogProducts = normalizeSellerProducts(allProdData);
-      }
-
-      if (loadedProducts.length === 0 && catalogProducts.length > 0) {
-        if (myId || myEmail) {
-          const mine = catalogProducts.filter(
-            (p) =>
-              (myId && p.seller_id === myId) ||
-              (myEmail && p.seller_email.toLowerCase() === myEmail)
-          );
-          loadedProducts = mine.length > 0 ? mine : catalogProducts;
-        } else {
-          loadedProducts = catalogProducts;
-        }
-      }
-
-      // 1. Cek semua kemungkinan endpoint kategori secara paralel
-      const categoryEndpoints = [
-        "/api/v1/categories",
-        "/api/v1/public/categories",
-        "/api/v1/catalog/categories",
-        "/api/v1/products/categories",
-        "/api/v1/seller/categories",
-        "/api/v1/meta/categories",
-      ];
-
-      let extractedCats: CategoryItem[] = [];
-      const catResponses = await Promise.all(
-        categoryEndpoints.map(async (ep) => {
-          const res = await fetch(ep, { credentials: "include" }).catch(() => null);
-          if (res && res.ok) {
-            return res.json().catch(() => null);
-          }
-          return null;
-        })
-      );
-
-      for (const payload of catResponses) {
-        if (payload) {
-          const parsed = deepExtractCategories(payload);
-          if (parsed.length > 0) {
-            extractedCats = parsed;
-            break;
-          }
-        }
-      }
-
-      // 2. Ekstrak category_id dari daftar produk yang sudah dimuat
-      const combinedProducts = [...loadedProducts, ...catalogProducts];
-      if (extractedCats.length === 0 && combinedProducts.length > 0) {
-        const catMap = new Map<string, string>();
-        for (const p of combinedProducts) {
-          if (p.category_id) {
-            catMap.set(p.category_id, p.category_name || `Kategori #${p.category_id.slice(0, 6)}`);
-          }
-        }
-        extractedCats = Array.from(catMap.entries()).map(([id, name]) => ({ id, name }));
-      }
-
-      // 3. Ambil detail produk (/api/v1/products/:id) untuk menemukan category_id
-      if (extractedCats.length === 0 && combinedProducts.length > 0) {
-        const samples = combinedProducts.slice(0, 10);
-        const catMap = new Map<string, string>();
-        await Promise.all(
-          samples.map(async (sample) => {
-            if (!sample.id) return;
-            const detailRes = await fetch(
-              `/api/v1/products/${encodeURIComponent(sample.id)}`,
-              { credentials: "include" }
-            ).catch(() => null);
-            if (detailRes && detailRes.ok) {
-              const detailData = await detailRes.json().catch(() => null);
-              const cid = deepFindCategoryId(detailData);
-              if (cid) {
-                const dObj =
-                  detailData && typeof detailData === "object"
-                    ? ((detailData.item ?? detailData.product ?? detailData.data ?? detailData) as Record<
-                        string,
-                        unknown
-                      >)
-                    : {};
-                const cname = String(
-                  dObj.categoryName ?? dObj.category_name ?? sample.category_name ?? ""
-                ).trim();
-                catMap.set(cid, cname || `Kategori #${cid.slice(0, 6)}`);
-                for (const lp of loadedProducts) {
-                  if (lp.id === sample.id && !lp.category_id) {
-                    lp.category_id = cid;
-                  }
-                }
-              }
-            }
-          })
+      if (loadedProducts.length === 0) {
+        const allProdRes = await fetch("/api/v1/products", { credentials: "include" }).catch(
+          () => null
         );
-        extractedCats = Array.from(catMap.entries()).map(([id, name]) => ({ id, name }));
+        if (allProdRes && allProdRes.ok) {
+          const allProdData = await allProdRes.json().catch(() => ({}));
+          const allNormalized = normalizeSellerProducts(allProdData);
+          if (myId || myEmail) {
+            const mine = allNormalized.filter(
+              (p) =>
+                (myId && p.seller_id === myId) ||
+                (myEmail && p.seller_email.toLowerCase() === myEmail)
+            );
+            loadedProducts = mine.length > 0 ? mine : allNormalized;
+          } else {
+            loadedProducts = allNormalized;
+          }
+        }
       }
 
-      setProducts(loadedProducts);
-      setCategories(extractedCats);
-      if (extractedCats.length > 0) {
-        setCategoryId((prev) => prev || extractedCats[0].id);
+      const mergedCats = new Set<string>(DEFAULT_CATEGORIES);
+      for (const p of loadedProducts) {
+        if (p.category) mergedCats.add(p.category);
       }
+      const catList = Array.from(mergedCats);
+      setCategories(catList);
+      setCategory((prev) => prev || catList[0]);
+      setProducts(loadedProducts);
 
       await loadOrders();
     } finally {
@@ -575,10 +366,10 @@ export default function SellerDashboardPage() {
     setNotice("");
     setEditingId(prod.id);
     setEditTitle(prod.title);
+    setEditCategory(prod.category || category || DEFAULT_CATEGORIES[0]);
     setEditPrice(String(prod.price));
     setEditStock(String(prod.stock));
     setEditDescription(prod.description);
-    setEditCategoryId(prod.category_id || categoryId || categories[0]?.id || "");
     setEditImageUrl(prod.image_url);
   }
 
@@ -593,41 +384,24 @@ export default function SellerDashboardPage() {
 
     const numericPrice = Math.max(0, Math.round(Number(editPrice) || 0));
     const numericStock = Math.max(0, Math.round(Number(editStock) || 0));
-    const resolvedCatId = (editCategoryId || categoryId || categories[0]?.id || "").trim();
+    const chosenCat = (editCategory || category || DEFAULT_CATEGORIES[0]).trim();
 
-    const payload: Record<string, unknown> = {
+    const payload = {
       title: editTitle.trim(),
-      priceIdr: numericPrice,
+      category: chosenCat,
       price_idr: numericPrice,
-      price: numericPrice,
+      priceIdr: numericPrice,
       stock: numericStock,
       description: editDescription.trim(),
+      image_url: editImageUrl.trim(),
+      imageUrl: editImageUrl.trim(),
     };
 
-    if (resolvedCatId) {
-      payload.categoryId = resolvedCatId;
-      payload.categoryID = resolvedCatId;
-      payload.category_id = resolvedCatId;
-    }
-    if (editImageUrl.trim()) {
-      payload.imageUrl = editImageUrl.trim();
-      payload.image_url = editImageUrl.trim();
-    }
-
-    const targets: Array<{ url: string; method: "PATCH" | "PUT" }> = [
-      { url: `/api/v1/seller/products/${encodeURIComponent(productId)}`, method: "PATCH" },
-      { url: `/api/v1/seller/products/${encodeURIComponent(productId)}`, method: "PUT" },
-      { url: `/api/v1/products/${encodeURIComponent(productId)}`, method: "PATCH" },
-      { url: `/api/v1/products/${encodeURIComponent(productId)}`, method: "PUT" },
-    ];
-
     try {
-      let bestErrorRes: Response | null = null;
       let lastRes: Response | null = null;
-
-      for (const target of targets) {
-        const res = await fetch(target.url, {
-          method: target.method,
+      for (const method of ["PATCH", "PUT"] as const) {
+        const res = await fetch(`/api/v1/seller/products/${encodeURIComponent(productId)}`, {
+          method,
           headers: {
             "Content-Type": "application/json",
             Accept: "application/json",
@@ -644,15 +418,13 @@ export default function SellerDashboardPage() {
           return;
         }
 
-        if (res.status !== 404 && res.status !== 405) {
-          bestErrorRes = res;
+        if (res.status !== 405) {
           break;
         }
       }
 
-      const errRes = bestErrorRes ?? lastRes;
-      if (errRes) {
-        setErrorMsg(await readResponseError(errRes, t("common.errorGeneric")));
+      if (lastRes) {
+        setErrorMsg(await readResponseError(lastRes, t("common.errorGeneric")));
       }
     } catch {
       setErrorMsg(t("common.errorGeneric"));
@@ -669,67 +441,42 @@ export default function SellerDashboardPage() {
 
     const numericPrice = Math.max(0, Math.round(Number(price) || 0));
     const numericStock = Math.max(0, Math.round(Number(stock) || 0));
-    const chosenCat = (categoryId || categories[0]?.id || products[0]?.category_id || "").trim();
+    const chosenCat = (category || DEFAULT_CATEGORIES[0]).trim();
 
-    const payload: Record<string, unknown> = {
+    const payload = {
       title: title.trim(),
-      priceIdr: numericPrice,
+      category: chosenCat,
       price_idr: numericPrice,
-      price: numericPrice,
+      priceIdr: numericPrice,
       stock: numericStock,
       description: description.trim(),
+      image_url: imageUrl.trim(),
+      imageUrl: imageUrl.trim(),
     };
 
-    if (chosenCat) {
-      payload.categoryId = chosenCat;
-      payload.categoryID = chosenCat;
-      payload.category_id = chosenCat;
-    }
-
-    if (imageUrl.trim()) {
-      payload.imageUrl = imageUrl.trim();
-      payload.image_url = imageUrl.trim();
-    }
-
-    const createEndpoints = ["/api/v1/seller/products", "/api/v1/products"];
-
     try {
-      let bestErrorRes: Response | null = null;
-      let lastRes: Response | null = null;
+      const res = await fetch("/api/v1/seller/products", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        credentials: "include",
+        body: JSON.stringify(payload),
+      });
 
-      for (const endpoint of createEndpoints) {
-        const res = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          credentials: "include",
-          body: JSON.stringify(payload),
-        });
-        lastRes = res;
-
-        if (res.ok) {
-          setNotice(t("seller.productAdded"));
-          setTitle("");
-          setPrice("");
-          setStock("10");
-          setDescription("");
-          setImageUrl("");
-          await loadData();
-          return;
-        }
-
-        if (res.status !== 404 && res.status !== 405) {
-          bestErrorRes = res;
-          break;
-        }
+      if (res.ok) {
+        setNotice(t("seller.productAdded"));
+        setTitle("");
+        setPrice("");
+        setStock("10");
+        setDescription("");
+        setImageUrl("");
+        await loadData();
+        return;
       }
 
-      const errRes = bestErrorRes ?? lastRes;
-      if (errRes) {
-        setErrorMsg(await readResponseError(errRes, t("common.errorGeneric")));
-      }
+      setErrorMsg(await readResponseError(res, t("common.errorGeneric")));
     } catch {
       setErrorMsg(t("common.errorGeneric"));
     } finally {
@@ -745,106 +492,67 @@ export default function SellerDashboardPage() {
     setErrorMsg("");
     setUpdatingOrderId(orderId);
 
-    const encodedId = encodeURIComponent(orderId);
-    const urls = [
-      `/api/v1/seller/orders/${encodedId}/status`,
-      `/api/v1/orders/${encodedId}/status`,
-      `/api/v1/seller/orders/${encodedId}`,
-    ];
-
-    const statusValueCandidates: Record<"ACCEPTED" | "READY" | "RECEIVED", string[]> = {
+    const statusCandidates: Record<"ACCEPTED" | "READY" | "RECEIVED", string[]> = {
       ACCEPTED: [
+        "Diterima",
+        "Diproses",
+        "Dikonfirmasi",
+        "Diterima Penjual",
+        "Sedang Diproses",
         "ACCEPTED",
-        "accepted",
         "CONFIRMED",
-        "confirmed",
         "PROCESSING",
-        "processing",
-        "PROCESSED",
-        "processed",
-        "APPROVED",
-        "approved",
-        "READY",
-        "ready",
       ],
       READY: [
+        "Siap",
+        "Siap Diambil",
+        "Siap Diambil / Diantar",
+        "Siap Diserahkan",
+        "Dikirim",
         "READY",
-        "ready",
         "READY_FOR_PICKUP",
-        "ready_for_pickup",
         "SHIPPED",
-        "shipped",
-        "PROCESSED",
-        "processed",
       ],
       RECEIVED: [
+        "Selesai",
+        "Diterima Pembeli",
+        "Terkirim",
         "RECEIVED",
-        "received",
         "COMPLETED",
-        "completed",
         "DELIVERED",
-        "delivered",
-        "DONE",
-        "done",
-        "FINISHED",
-        "finished",
       ],
     };
 
-    const candidates = statusValueCandidates[targetStatus];
+    const url = `/api/v1/seller/orders/${encodeURIComponent(orderId)}/status`;
+    const candidates = statusCandidates[targetStatus];
 
     try {
-      let bestErrorRes: Response | null = null;
       let lastRes: Response | null = null;
+      for (const candidateStatus of candidates) {
+        const res = await fetch(url, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          credentials: "include",
+          body: JSON.stringify({ status: candidateStatus }),
+        });
+        lastRes = res;
 
-      for (const url of urls) {
-        for (const method of ["PATCH", "PUT", "POST"] as const) {
-          let routeNotFound = false;
+        if (res.ok) {
+          setNotice(t("seller.orderStatusUpdated"));
+          await loadOrders();
+          return;
+        }
 
-          for (const candidateStatus of candidates) {
-            const res = await fetch(url, {
-              method,
-              headers: {
-                "Content-Type": "application/json",
-                Accept: "application/json",
-              },
-              credentials: "include",
-              body: JSON.stringify({
-                status: candidateStatus,
-                new_status: candidateStatus,
-                newStatus: candidateStatus,
-              }),
-            });
-            lastRes = res;
-
-            if (res.ok) {
-              setNotice(t("seller.orderStatusUpdated"));
-              await loadOrders();
-              return;
-            }
-
-            if (res.status === 404 || res.status === 405) {
-              routeNotFound = true;
-              break;
-            }
-
-            bestErrorRes = res;
-
-            if (res.status !== 400 && res.status !== 422) {
-              setErrorMsg(await readResponseError(res, t("common.errorGeneric")));
-              return;
-            }
-          }
-
-          if (routeNotFound) {
-            continue;
-          }
+        if (res.status !== 400 && res.status !== 422) {
+          break;
         }
       }
 
-      const errRes = bestErrorRes ?? lastRes;
-      if (errRes) {
-        setErrorMsg(await readResponseError(errRes, t("common.errorGeneric")));
+      if (lastRes) {
+        setErrorMsg(await readResponseError(lastRes, t("common.errorGeneric")));
       }
     } catch {
       setErrorMsg(t("common.errorGeneric"));
@@ -869,148 +577,29 @@ export default function SellerDashboardPage() {
     setSubmittingKtp(true);
 
     try {
-      // 1. Coba unggah berkas ke endpoint upload jika tersedia
-      let hostedUrl = "";
-      const uploadEndpoints = [
-        "/api/v1/uploads",
-        "/api/v1/uploads/ktp",
-        "/api/v1/upload",
-        "/api/v1/upload/ktp",
-        "/api/v1/seller/uploads",
-        "/api/v1/seller/ktp/upload",
-        "/api/v1/seller/verification/upload",
-        "/api/v1/files",
-        "/api/v1/media",
-      ];
+      const formData = new FormData();
+      formData.append("ktp_file", ktpFile);
 
-      for (const upEp of uploadEndpoints) {
-        const upForm = new FormData();
-        upForm.append("file", ktpFile);
-        upForm.append("ktp", ktpFile);
-        upForm.append("image", ktpFile);
-        upForm.append("photo", ktpFile);
+      const res = await fetch("/api/v1/seller/verification/upload", {
+        method: "POST",
+        credentials: "include",
+        body: formData,
+      });
 
-        const upRes = await fetch(upEp, {
-          method: "POST",
-          credentials: "include",
-          body: upForm,
-        }).catch(() => null);
-
-        if (upRes && upRes.ok) {
-          const upData = await upRes.json().catch(() => ({}));
-          const candidateUrl = String(
-            upData.url ??
-              upData.ktp_url ??
-              upData.ktpUrl ??
-              upData.ktp_image_url ??
-              upData.ktpImageUrl ??
-              upData.file_url ??
-              upData.fileUrl ??
-              upData.path ??
-              upData.data?.url ??
-              ""
-          ).trim();
-          if (candidateUrl) {
-            hostedUrl = candidateUrl;
-            break;
-          }
-        }
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const ver = data?.verification as Record<string, unknown> | undefined;
+        const st = normalizeVerificationState(String(ver?.status ?? "Menunggu"));
+        const evidence = String(ver?.evidence_url ?? "").trim();
+        setNotice(t("seller.ktpSubmitted"));
+        setVerificationStatus(st || "PENDING");
+        setVerificationNote("");
+        if (evidence) setExistingEvidenceUrl(evidence);
+        handleSelectKtpFile(null);
+        return;
       }
 
-      // 2. Siapkan kandidat URL valid (<= 255 karakter sesuai kolom ktp_url varchar(255))
-      const safeName = ktpFile.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-60);
-      const relPath = `/uploads/ktp/${Date.now()}-${safeName || "ktp.jpg"}`;
-      const origin = typeof window !== "undefined" ? window.location.origin : "https://belio.local";
-      const fullHttpUrl = `${origin}${relPath}`.slice(0, 250);
-
-      const urlCandidates = hostedUrl
-        ? [hostedUrl]
-        : [fullHttpUrl, relPath];
-
-      const verificationEndpoints = [
-        "/api/v1/seller/verification",
-        "/api/v1/seller/verifications",
-        "/api/v1/seller/ktp",
-      ];
-
-      let bestErrorRes: Response | null = null;
-      let lastRes: Response | null = null;
-
-      for (const candidateUrl of urlCandidates) {
-        const ktpPayload = {
-          ktp_url: candidateUrl,
-          ktpUrl: candidateUrl,
-          ktp_image_url: candidateUrl,
-          ktpImageUrl: candidateUrl,
-          ktp_photo_url: candidateUrl,
-          ktpPhotoUrl: candidateUrl,
-          ktp_path: candidateUrl,
-          ktpPath: candidateUrl,
-          ktp_img: candidateUrl,
-          ktpImg: candidateUrl,
-          ktp_img_url: candidateUrl,
-          ktpImgUrl: candidateUrl,
-          ktp_image: candidateUrl,
-          ktpImage: candidateUrl,
-          ktp_photo: candidateUrl,
-          ktpPhoto: candidateUrl,
-          ktp_file: candidateUrl,
-          ktpFile: candidateUrl,
-          ktp_file_url: candidateUrl,
-          ktpFileUrl: candidateUrl,
-          ktp: candidateUrl,
-          foto_ktp: candidateUrl,
-          fotoKtp: candidateUrl,
-          foto_ktp_url: candidateUrl,
-          fotoKtpUrl: candidateUrl,
-          image_url: candidateUrl,
-          imageUrl: candidateUrl,
-          photo_url: candidateUrl,
-          photoUrl: candidateUrl,
-          file_url: candidateUrl,
-          fileUrl: candidateUrl,
-          attachment_url: candidateUrl,
-          attachmentUrl: candidateUrl,
-          media_url: candidateUrl,
-          mediaUrl: candidateUrl,
-          upload_url: candidateUrl,
-          uploadUrl: candidateUrl,
-          url: candidateUrl,
-        };
-
-        for (const endpoint of verificationEndpoints) {
-          for (const method of ["POST", "PUT"] as const) {
-            const res = await fetch(endpoint, {
-              method,
-              headers: {
-                "Content-Type": "application/json",
-                Accept: "application/json",
-              },
-              credentials: "include",
-              body: JSON.stringify(ktpPayload),
-            });
-            lastRes = res;
-
-            if (res.ok) {
-              setNotice(t("seller.ktpSubmitted"));
-              setVerificationStatus("PENDING");
-              handleSelectKtpFile(null);
-              return;
-            }
-
-            if (res.status !== 404 && res.status !== 405) {
-              bestErrorRes = res;
-              break;
-            }
-          }
-          if (bestErrorRes) break;
-        }
-      }
-
-      const errRes = bestErrorRes ?? lastRes;
-      if (errRes) {
-        setErrorMsg(await readResponseError(errRes, t("common.errorGeneric")));
-      }
+      setErrorMsg(await readResponseError(res, t("common.errorGeneric")));
     } catch {
       setErrorMsg(t("common.errorGeneric"));
     } finally {
@@ -1059,6 +648,7 @@ export default function SellerDashboardPage() {
           onClick={() => {
             setActiveTab("verification");
             setErrorMsg("");
+            loadVerificationStatus();
           }}
           className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
             activeTab === "verification"
@@ -1109,29 +699,18 @@ export default function SellerDashboardPage() {
               <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-200">
                 {t("seller.categoryLabel")}
               </label>
-              {categories.length > 0 ? (
-                <select
-                  required
-                  value={categoryId}
-                  onChange={(e) => setCategoryId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                >
-                  {categories.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  type="text"
-                  required
-                  value={categoryId}
-                  onChange={(e) => setCategoryId(e.target.value)}
-                  placeholder="UUID Kategori (misal dari tabel categories)"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                />
-              )}
+              <select
+                required
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                {categories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -1248,24 +827,22 @@ export default function SellerDashboardPage() {
                                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                               />
                             </div>
-                            {categories.length > 0 && (
-                              <div>
-                                <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                                  {t("seller.categoryLabel")}
-                                </label>
-                                <select
-                                  value={editCategoryId}
-                                  onChange={(e) => setEditCategoryId(e.target.value)}
-                                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                                >
-                                  {categories.map((cat) => (
-                                    <option key={cat.id} value={cat.id}>
-                                      {cat.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            )}
+                            <div>
+                              <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                {t("seller.categoryLabel")}
+                              </label>
+                              <select
+                                value={editCategory}
+                                onChange={(e) => setEditCategory(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                              >
+                                {categories.map((cat) => (
+                                  <option key={cat} value={cat}>
+                                    {cat}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
                             <div className="grid grid-cols-2 gap-2">
                               <div>
                                 <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
@@ -1327,6 +904,11 @@ export default function SellerDashboardPage() {
                       ) : (
                         <div className="flex flex-1 flex-col justify-between p-4">
                           <div>
+                            {prod.category && (
+                              <span className="mb-1 inline-block rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                {prod.category}
+                              </span>
+                            )}
                             <h3 className="line-clamp-1 font-bold text-[#0B2447] dark:text-white">
                               {prod.title}
                             </h3>
@@ -1490,7 +1072,7 @@ export default function SellerDashboardPage() {
             </span>
             <span
               className={`font-bold ${
-                verificationStatus === "APPROVED" || verificationStatus === "VERIFIED"
+                verificationStatus === "APPROVED"
                   ? "text-emerald-600 dark:text-emerald-400"
                   : verificationStatus === "PENDING"
                   ? "text-amber-600 dark:text-amber-400"
@@ -1499,7 +1081,7 @@ export default function SellerDashboardPage() {
                   : "text-slate-600 dark:text-slate-300"
               }`}
             >
-              {verificationStatus === "APPROVED" || verificationStatus === "VERIFIED"
+              {verificationStatus === "APPROVED"
                 ? t("seller.verifiedBadge")
                 : verificationStatus === "PENDING"
                 ? t("seller.pendingBadge")
@@ -1511,6 +1093,16 @@ export default function SellerDashboardPage() {
               <p className="mt-1 text-[11px] text-red-600 dark:text-red-300">{verificationNote}</p>
             )}
           </div>
+
+          {!ktpPreviewUrl && existingEvidenceUrl && (
+            <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
+              <img
+                src={existingEvidenceUrl}
+                alt="Dokumen KTP Terunggah"
+                className="max-h-48 w-full bg-slate-100 object-contain dark:bg-slate-800"
+              />
+            </div>
+          )}
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -1530,7 +1122,7 @@ export default function SellerDashboardPage() {
               <img
                 src={ktpPreviewUrl}
                 alt="Pratinjau KTP"
-                className="max-h-48 w-full object-contain bg-slate-100 dark:bg-slate-800"
+                className="max-h-48 w-full bg-slate-100 object-contain dark:bg-slate-800"
               />
             </div>
           )}
