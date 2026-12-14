@@ -66,9 +66,14 @@ export const TRANSLATION_KEYS = [
   "auth.emailPlaceholder",
   "auth.passwordLabel",
   "auth.passwordPlaceholder",
+  "auth.showPassword",
+  "auth.hidePassword",
+  "auth.passwordTooShort",
   "auth.roleLabel",
   "auth.roleBuyer",
+  "auth.roleBuyerDesc",
   "auth.roleSeller",
+  "auth.roleSellerDesc",
   "auth.sellerEmailRule",
   "auth.sellerEmailError",
   "auth.buyerEmailHint",
@@ -76,6 +81,7 @@ export const TRANSLATION_KEYS = [
   "auth.hasAccount",
   "auth.loginSuccess",
   "auth.registerSuccess",
+  "auth.demoQuickFill",
 
   // Katalog & Detail Produk
   "catalog.title",

@@ -1,52 +1,31 @@
-import Link from "next/link";
+"use client";
 
 interface BrandLogoProps {
-  href?: string;
   size?: "sm" | "md" | "lg";
-  showTag?: boolean;
-  darkBg?: boolean;
+  variant?: "light" | "auto";
 }
 
-export function BrandLogo({
-  href = "/",
-  size = "md",
-  showTag = true,
-  darkBg = false,
-}: BrandLogoProps) {
+export function BrandLogo({ size = "md", variant = "auto" }: BrandLogoProps) {
   const imgSize =
-    size === "sm" ? "h-7 w-7" : size === "lg" ? "h-11 w-11" : "h-9 w-9";
+    size === "sm" ? "h-8 w-8" : size === "lg" ? "h-12 w-12" : "h-9 w-9";
   const textSize =
     size === "sm" ? "text-base" : size === "lg" ? "text-2xl" : "text-lg";
 
+  const textColor =
+    variant === "light"
+      ? "text-amber-400"
+      : "text-[#0B2447] dark:text-amber-400";
+
   return (
-    <Link href={href} className="inline-flex items-center gap-2.5 group">
-      <span className="inline-flex items-center justify-center bg-white rounded-lg p-1 shadow-xs border border-slate-200/80 shrink-0">
-        <img
-          src="/logo-belio.jpeg"
-          alt="Logo Beli-o"
-          className={`${imgSize} object-contain rounded-sm`}
-        />
+    <span className="inline-flex items-center gap-2.5">
+      <img
+        src="/logo-belio.jpeg"
+        alt="Beli-o Logo"
+        className={`${imgSize} rounded-lg object-cover ring-1 ring-amber-400/50`}
+      />
+      <span className={`${textSize} font-extrabold tracking-tight ${textColor}`}>
+        Beli-o
       </span>
-      <span className="inline-flex items-center gap-1.5">
-        <span
-          className={`font-extrabold tracking-tight ${textSize} ${
-            darkBg ? "text-white" : "text-[#0B2447]"
-          }`}
-        >
-          Beli-o
-        </span>
-        {showTag && (
-          <span
-            className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
-              darkBg
-                ? "bg-amber-400/20 text-amber-300 border border-amber-400/30"
-                : "bg-amber-100 text-[#0B2447]"
-            }`}
-          >
-            FT UKWMS
-          </span>
-        )}
-      </span>
-    </Link>
+    </span>
   );
 }

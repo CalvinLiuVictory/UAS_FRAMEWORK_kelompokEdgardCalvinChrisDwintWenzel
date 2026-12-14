@@ -80,9 +80,14 @@ export const dictionaries: Record<Locale, Record<TranslationKey, string>> = {
     "auth.emailPlaceholder": "nama@kampus.ac.id",
     "auth.passwordLabel": "Kata Sandi",
     "auth.passwordPlaceholder": "Minimal 8 karakter",
+    "auth.showPassword": "Tampilkan",
+    "auth.hidePassword": "Sembunyikan",
+    "auth.passwordTooShort": "Kata sandi wajib minimal 8 karakter.",
     "auth.roleLabel": "Daftar Sebagai",
     "auth.roleBuyer": "Pembeli",
+    "auth.roleBuyerDesc": "Belanja kebutuhan kampus (@kampus.ac.id / @gmail.com)",
     "auth.roleSeller": "Penjual",
+    "auth.roleSellerDesc": "Buka etalase toko (khusus email @kampus.ac.id)",
     "auth.sellerEmailRule": "Penjual wajib menggunakan email berakhiran @kampus.ac.id.",
     "auth.sellerEmailError":
       "Pendaftaran Penjual ditolak: alamat email wajib menggunakan domain @kampus.ac.id.",
@@ -91,6 +96,7 @@ export const dictionaries: Record<Locale, Record<TranslationKey, string>> = {
     "auth.hasAccount": "Sudah punya akun?",
     "auth.loginSuccess": "Berhasil masuk. Mengalihkan...",
     "auth.registerSuccess": "Pendaftaran berhasil! Silakan masuk.",
+    "auth.demoQuickFill": "Isi Cepat Akun Demo:",
 
     // Katalog & Detail Produk
     "catalog.title": "Katalog Komunitas FT UKWMS",
@@ -287,9 +293,14 @@ export const dictionaries: Record<Locale, Record<TranslationKey, string>> = {
     "auth.emailPlaceholder": "name@kampus.ac.id",
     "auth.passwordLabel": "Password",
     "auth.passwordPlaceholder": "Minimum 8 characters",
+    "auth.showPassword": "Show",
+    "auth.hidePassword": "Hide",
+    "auth.passwordTooShort": "Password must be at least 8 characters.",
     "auth.roleLabel": "Register As",
     "auth.roleBuyer": "Buyer",
+    "auth.roleBuyerDesc": "Shop campus items (@kampus.ac.id / @gmail.com)",
     "auth.roleSeller": "Seller",
+    "auth.roleSellerDesc": "Open a campus store (@kampus.ac.id required)",
     "auth.sellerEmailRule": "Sellers must use a campus email ending in @kampus.ac.id.",
     "auth.sellerEmailError":
       "Seller registration rejected: email must use the @kampus.ac.id domain.",
@@ -298,6 +309,7 @@ export const dictionaries: Record<Locale, Record<TranslationKey, string>> = {
     "auth.hasAccount": "Already have an account?",
     "auth.loginSuccess": "Signed in successfully. Redirecting...",
     "auth.registerSuccess": "Registration successful! Please sign in.",
+    "auth.demoQuickFill": "Quick-Fill Demo Account:",
 
     // Catalog & Product Detail
     "catalog.title": "FT UKWMS Community Catalog",
