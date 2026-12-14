@@ -8,7 +8,8 @@ import { QrisCodeCard } from "@/components/QrisCodeCard";
 import { formatCurrencyIdr } from "@/lib/i18n";
 
 interface CartItem {
-  id: string;
+  uid: string;
+  serverId: string;
   product_id: string;
   title: string;
   price: number;
@@ -51,7 +52,7 @@ function normalizeCartItems(payload: unknown): CartItem[] {
     }
   }
 
-  return list.map((raw) => {
+  return list.map((raw, idx) => {
     const item = (raw ?? {}) as Record<string, unknown>;
     const productObj =
       item.product && typeof item.product === "object"
@@ -87,11 +88,23 @@ function normalizeCartItems(payload: unknown): CartItem[] {
       }
     }
 
+    const serverId = String(
+      item.id ?? item.ID ?? item.cartItemId ?? item.cart_item_id ?? item.itemId ?? ""
+    ).trim();
+    const productId = String(
+      item.productId ?? item.product_id ?? productObj?.id ?? ""
+    ).trim();
+
+    const uid = serverId
+      ? `item-${serverId}`
+      : productId
+      ? `prod-${productId}-${idx}`
+      : `row-${idx}`;
+
     return {
-      id: String(item.id ?? item.ID ?? item.itemId ?? ""),
-      product_id: String(
-        item.productId ?? item.product_id ?? productObj?.id ?? ""
-      ),
+      uid,
+      serverId,
+      product_id: productId,
       title: String(
         item.title ?? item.productTitle ?? productObj?.title ?? productObj?.name ?? "Produk"
       ),
@@ -158,7 +171,8 @@ export default function CartPage() {
   const { t, locale } = useI18n();
   const router = useRouter();
   const [items, setItems] = useState<CartItem[]>([]);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedUids, setSelectedUids] = useState<string[]>([]);
+  const [updatingUid, setUpdatingUid] = useState<string | null>(null);
   const [handoverPoints, setHandoverPoints] = useState<HandoverPoint[]>([]);
   const [selectedHandoverId, setSelectedHandoverId] = useState("");
   const [handoverChecked, setHandoverChecked] = useState(false);
@@ -170,8 +184,8 @@ export default function CartPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  async function loadCart() {
-    setLoading(true);
+  async function loadCart(silent = false) {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch("/api/v1/cart", { credentials: "include" });
       if (res.status === 401) {
@@ -182,14 +196,12 @@ export default function CartPage() {
       const data = res.ok ? await res.json() : [];
       const normalized = normalizeCartItems(data);
       setItems(normalized);
-      setSelectedIds((prev) => {
-        if (prev.length === 0) return normalized.map((i) => i.id);
-        const validSet = new Set(normalized.map((i) => i.id));
-        const kept = prev.filter((id) => validSet.has(id));
-        return kept.length > 0 ? kept : normalized.map((i) => i.id);
+      setSelectedUids((prev) => {
+        const validSet = new Set(normalized.map((i) => i.uid));
+        return prev.filter((uid) => validSet.has(uid));
       });
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -227,28 +239,122 @@ export default function CartPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function toggleItemSelection(itemId: string) {
-    setSelectedIds((prev) =>
-      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
+  function toggleItemSelection(uid: string) {
+    setError("");
+    setSelectedUids((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
     );
   }
 
-  async function updateQty(itemId: string, nextQty: number) {
+  const allSelected = items.length > 0 && selectedUids.length === items.length;
+
+  function toggleSelectAll() {
     setError("");
-    if (nextQty <= 0) {
-      await fetch(`/api/v1/cart/items/${itemId}`, { method: "DELETE", credentials: "include" });
+    if (allSelected) {
+      setSelectedUids([]);
     } else {
-      await fetch(`/api/v1/cart/items/${itemId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ qty: nextQty, quantity: nextQty }),
-      });
+      setSelectedUids(items.map((i) => i.uid));
     }
-    loadCart();
   }
 
-  const activeItems = items.filter((item) => selectedIds.includes(item.id));
+  async function updateQty(target: CartItem, nextQty: number) {
+    setError("");
+    setUpdatingUid(target.uid);
+
+    const candidateIds = Array.from(
+      new Set([target.serverId, target.product_id].filter((v) => v !== ""))
+    );
+
+    // Pembaruan tampilan secara langsung agar responsif
+    if (nextQty <= 0) {
+      setItems((prev) => prev.filter((i) => i.uid !== target.uid));
+      setSelectedUids((prev) => prev.filter((uid) => uid !== target.uid));
+    } else {
+      setItems((prev) =>
+        prev.map((i) => (i.uid === target.uid ? { ...i, quantity: nextQty } : i))
+      );
+    }
+
+    try {
+      let ok = false;
+      let lastRes: Response | null = null;
+
+      if (nextQty <= 0) {
+        for (const id of candidateIds) {
+          const res = await fetch(`/api/v1/cart/items/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+            credentials: "include",
+          });
+          lastRes = res;
+          if (res.ok) {
+            ok = true;
+            break;
+          }
+          if (res.status !== 404 && res.status !== 405) break;
+        }
+      } else {
+        for (const id of candidateIds) {
+          for (const method of ["PATCH", "PUT"] as const) {
+            const res = await fetch(`/api/v1/cart/items/${encodeURIComponent(id)}`, {
+              method,
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              body: JSON.stringify({ qty: nextQty, quantity: nextQty }),
+            });
+            lastRes = res;
+            if (res.ok) {
+              ok = true;
+              break;
+            }
+            if (res.status !== 404 && res.status !== 405) break;
+          }
+          if (ok) break;
+        }
+
+        // Fallback jika endpoint memakai POST /api/v1/cart/items untuk menambah
+        if (!ok && target.product_id && nextQty > target.quantity) {
+          const delta = nextQty - target.quantity;
+          const res = await fetch("/api/v1/cart/items", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({
+              productId: target.product_id,
+              product_id: target.product_id,
+              qty: delta,
+              quantity: delta,
+            }),
+          });
+          lastRes = res;
+          if (res.ok) ok = true;
+        }
+      }
+
+      if (!ok && lastRes) {
+        const rawText = await lastRes.text().catch(() => "");
+        let parsedJson: unknown = null;
+        try {
+          parsedJson = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          parsedJson = null;
+        }
+        setError(
+          extractApiError(
+            parsedJson,
+            rawText,
+            `${t("cart.updateQtyError")} (HTTP ${lastRes.status})`
+          )
+        );
+      }
+    } catch {
+      setError(t("cart.updateQtyError"));
+    } finally {
+      setUpdatingUid(null);
+      await loadCart(true);
+    }
+  }
+
+  const activeItems = items.filter((item) => selectedUids.includes(item.uid));
   const subtotal = activeItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const shippingCost = deliveryMethod === "address" ? DELIVERY_FEE : 0;
   const total = activeItems.length > 0 ? subtotal + SERVICE_FEE + shippingCost : 0;
@@ -283,7 +389,9 @@ export default function CartPage() {
           ? paymentProvider || "QRIS"
           : paymentProvider || "BCA";
 
-      const chosenItemIds = activeItems.map((i) => i.id).filter(Boolean);
+      const chosenItemIds = activeItems
+        .map((i) => i.serverId || i.product_id)
+        .filter(Boolean);
 
       const payload: Record<string, unknown> = {
         deliveryMethod: normalizedDelivery,
@@ -294,6 +402,13 @@ export default function CartPage() {
         item_ids: chosenItemIds,
         cartItemIds: chosenItemIds,
         cart_item_ids: chosenItemIds,
+        items: activeItems.map((i) => ({
+          id: i.serverId || i.product_id,
+          productId: i.product_id,
+          product_id: i.product_id,
+          qty: i.quantity,
+          quantity: i.quantity,
+        })),
       };
 
       if (normalizedDelivery === "HANDOVER") {
@@ -392,22 +507,44 @@ export default function CartPage() {
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           <div className="space-y-3 lg:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900">
+              <label className="inline-flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-[#0B2447] dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  onChange={toggleSelectAll}
+                  className="h-4 w-4 rounded border-slate-300 accent-[#0B2447] dark:accent-amber-400"
+                />
+                <span>{t("cart.selectAll")}</span>
+              </label>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                {t("cart.selectedCount", { count: activeItems.length })}
+              </span>
+            </div>
+
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               {t("cart.selectItemsHint")}
             </p>
+
             {items.map((item) => {
-              const checked = selectedIds.includes(item.id);
+              const checked = selectedUids.includes(item.uid);
+              const isBusy = updatingUid === item.uid;
               return (
                 <div
-                  key={item.id}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+                  key={item.uid}
+                  className={`flex items-center justify-between gap-3 rounded-2xl border bg-white p-4 transition dark:bg-slate-900 ${
+                    checked
+                      ? "border-[#0B2447] ring-1 ring-[#0B2447]/20 dark:border-amber-400 dark:ring-amber-400/20"
+                      : "border-slate-200 dark:border-slate-800"
+                  }`}
                 >
                   <div className="flex items-start gap-3">
                     <input
                       type="checkbox"
                       checked={checked}
-                      onChange={() => toggleItemSelection(item.id)}
-                      className="mt-1 h-4 w-4 rounded border-slate-300 accent-[#0B2447] dark:accent-amber-400"
+                      onChange={() => toggleItemSelection(item.uid)}
+                      aria-label={item.title}
+                      className="mt-1 h-4 w-4 cursor-pointer rounded border-slate-300 accent-[#0B2447] dark:accent-amber-400"
                     />
                     <div>
                       <h2 className="font-bold text-[#0B2447] dark:text-white">{item.title}</h2>
@@ -419,8 +556,10 @@ export default function CartPage() {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => updateQty(item.id, item.quantity - 1)}
-                      className="h-8 w-8 rounded-lg border border-slate-300 font-bold dark:border-slate-700"
+                      disabled={isBusy}
+                      onClick={() => updateQty(item, item.quantity - 1)}
+                      aria-label={`Kurangi ${item.title}`}
+                      className="h-8 w-8 rounded-lg border border-slate-300 font-bold transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
                       -
                     </button>
@@ -429,15 +568,18 @@ export default function CartPage() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => updateQty(item.id, item.quantity + 1)}
-                      className="h-8 w-8 rounded-lg border border-slate-300 font-bold dark:border-slate-700"
+                      disabled={isBusy}
+                      onClick={() => updateQty(item, item.quantity + 1)}
+                      aria-label={`Tambah ${item.title}`}
+                      className="h-8 w-8 rounded-lg border border-slate-300 font-bold transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
                       +
                     </button>
                     <button
                       type="button"
-                      onClick={() => updateQty(item.id, 0)}
-                      className="ml-2 text-xs font-semibold text-red-600 hover:underline dark:text-red-400"
+                      disabled={isBusy}
+                      onClick={() => updateQty(item, 0)}
+                      className="ml-2 text-xs font-semibold text-red-600 hover:underline disabled:opacity-50 dark:text-red-400"
                     >
                       {t("cart.remove")}
                     </button>
